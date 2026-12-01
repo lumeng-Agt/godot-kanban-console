@@ -4,6 +4,7 @@ MCP config snippet builder, and wakeup event queue for Kanban MCP Console."""
 from __future__ import annotations
 
 import json
+import logging
 import os
 import platform
 import re
@@ -17,6 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
 
+logger = logging.getLogger(__name__)
 GODOT_PROMPTER_REPO = "https://github.com/jame581/GodotPrompter.git"
 GODOT_PROMPTER_TRIGGER_RULE = (
     "Invoke the matching godot-prompter:* skill before building a new Godot system; "
@@ -178,8 +180,8 @@ def load_console_config() -> Dict[str, Any]:
             saved = json.loads(cfg_path.read_text(encoding="utf-8"))
             if isinstance(saved, dict):
                 base.update(saved)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Load console config fallback: %s", exc)
     return base
 
 
@@ -311,8 +313,8 @@ def detect_godot_project(project_dir_str: str) -> Dict[str, Any]:
         m_name = re.search(r'config/name="([^"]+)"', txt)
         if m_name:
             proj_name = m_name.group(1)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Parse project.godot metadata skipped: %s", exc)
 
     skills_linked = (p / ".agents" / "skills" / "godot-prompter").exists()
     return {
@@ -351,19 +353,20 @@ def _link_or_copy_skills(skills_src: Path, skills_dst: Path) -> Tuple[bool, str]
     """
     skills_dst.parent.mkdir(parents=True, exist_ok=True)
 
+    cmd_bin = shutil.which("cmd") or "cmd.exe"
     if skills_dst.exists() or skills_dst.is_symlink():
         try:
             if skills_dst.resolve() == skills_src.resolve():
                 return True, "项目内 .agents/skills/godot-prompter 软链已就绪"
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Resolve existing skills link: %s", exc)
         # Clean up existing link/junction/dir before re-linking
         try:
             if skills_dst.is_symlink():
                 skills_dst.unlink()
             elif IS_WINDOWS and skills_dst.is_dir():
-                proc = subprocess.run(
-                    ["cmd", "/c", "rmdir", str(skills_dst)],
+                subprocess.run(
+                    [cmd_bin, "/c", "rmdir", str(skills_dst)],
                     capture_output=True,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
@@ -373,8 +376,8 @@ def _link_or_copy_skills(skills_src: Path, skills_dst: Path) -> Tuple[bool, str]
                 shutil.rmtree(skills_dst, ignore_errors=True)
             else:
                 skills_dst.unlink(missing_ok=True)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Clean existing skills dir: %s", exc)
 
     # 1. Try native symlink
     try:
@@ -386,7 +389,7 @@ def _link_or_copy_skills(skills_src: Path, skills_dst: Path) -> Tuple[bool, str]
     # 2. Windows directory junction (works without Admin / Developer Mode)
     if IS_WINDOWS:
         proc = subprocess.run(
-            ["cmd", "/c", "mklink", "/J", str(skills_dst), str(skills_src)],
+            [cmd_bin, "/c", "mklink", "/J", str(skills_dst), str(skills_src)],
             capture_output=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
@@ -447,7 +450,9 @@ def build_universal_supervisor_prompt(
 
 ## 二、智能协作与拆卡准则（A+1 静默一条龙模式）
 
-1. **自我角色协同**：先查看 `todo`（架构设计列）绑定的软件。如果 `todo` 列绑定的恰好就是**你当前所在的 AI 工具**（或者你想作为总控亲自把控架构），请先结合 `{proj}/.agents/skills/godot-prompter` 制定节点树、信号连接与改动文件方案，然后用 `--start-stage in_progress --decision "<你的架构方案>"`（或 MCP `start_stage="in_progress", initial_decision="..."`）把编码与审查交给后台工具自动跑完；否则直接从 `todo` 全流程派发。
+1. **自我角色协同**：先查看 `todo`（架构设计列）绑定的软件。如果 `todo` 列绑定的恰好就是**你当前所在的 AI 工具**（或者你想作为总控亲自把控架构），
+   请先结合 `{proj}/.agents/skills/godot-prompter` 制定节点树、信号连接与改动文件方案，然后用 `--start-stage in_progress --decision "<你的架构方案>"`
+   （或 MCP `start_stage="in_progress", initial_decision="..."`）把编码与审查交给后台工具自动跑完；否则直接从 `todo` 全流程派发。
 2. **大需求无冲突拆卡**：如果用户提的是包含多个独立子系统的大需求，请拆成 2～3 张互不争抢同一个 `.tscn` 场景文件的任务卡依次派发。
 3. **最终中文验收汇报**：全部卡片流转至 `done` 后，用简体中文向用户汇报：创建了哪些卡片、分别调动了看板上哪些 AI 工具完成了设计/开发/审查、修改了哪些文件、如何在 Godot 中运行验收。
 """
@@ -482,8 +487,8 @@ def sync_global_supervisor_skills(project_dir: str = "", godot_version: str = "4
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(skill_md, encoding="utf-8")
                 synced.append(str(target))
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Sync global skill skipped for %s: %s", root, exc)
     return synced
 
 
@@ -499,12 +504,18 @@ def _upsert_project_agent_docs(project_dir: Path, godot_version: str) -> None:
     cli_quoted = f'"{cli_cmd}"' if (" " in cli_cmd and not cli_cmd.startswith('"')) else cli_cmd
     sup_block = (
         f"## Multi-Agent Kanban Supervisor (All AI Tools)\n\n"
-        f"- **Tool-Agnostic Supervisor:** Any AI tool opened directly by the user in this project (`Codex`, `DeepSeek Harness / dsh`, `Claude Code`, `Cursor`, `OpenCode`, `Antigravity`, etc.) can act as the **Supervisor (总控 AI)**.\n"
-        f"- **Subtask Recursion Guard:** If `KANBAN_SUPERVISOR_SUBTASK=1` is set in the environment or your prompt starts with `# 总控派发任务单`, you are executing a single assigned Kanban stage — complete ONLY that stage and NEVER invoke supervisor dispatch again.\n"
+        f"- **Tool-Agnostic Supervisor:** Any AI tool opened directly by the user in this project "
+        f"(`Codex`, `DeepSeek Harness / dsh`, `Claude Code`, `Cursor`, `OpenCode`, `Antigravity`, etc.) "
+        f"can act as the **Supervisor (总控 AI)**.\n"
+        f"- **Subtask Recursion Guard:** If `KANBAN_SUPERVISOR_SUBTASK=1` is set in the environment "
+        f"or your prompt starts with `# 总控派发任务单`, you are executing a single assigned Kanban stage — "
+        f"complete ONLY that stage and NEVER invoke supervisor dispatch again.\n"
         f"- **Zero-MCP CLI Dispatch (works in every AI tool):**\n"
         f"  - Inspect bound roles & tools: `{cli_quoted} status`\n"
-        f"  - Dispatch requirement end-to-end (`todo -> in_progress -> review -> done`): `{cli_quoted} dispatch \"<需求描述>\" --title \"<标题>\" --project-dir \"{project_dir}\" --wait`\n"
-        f"- **MCP Dispatch (if `kanban` MCP is loaded):** Call `get_godot_console_roles()` and `dispatch_requirement_pipeline(...)`.\n"
+        f"  - Dispatch requirement end-to-end (`todo -> in_progress -> review -> done`): "
+        f"`{cli_quoted} dispatch \"<需求描述>\" --title \"<标题>\" --project-dir \"{project_dir}\" --wait`\n"
+        f"- **MCP Dispatch (if `kanban` MCP is loaded):** Call `get_godot_console_roles()` "
+        f"and `dispatch_requirement_pipeline(...)`.\n"
         f"- **Full Specification:** `.agents/skills/godot-kanban-supervisor/SKILL.md`\n"
     )
 

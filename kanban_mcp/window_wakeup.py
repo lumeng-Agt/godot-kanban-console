@@ -18,7 +18,6 @@ import logging
 import platform
 import shutil
 import subprocess
-import sys
 from typing import Any, Dict
 
 logger = logging.getLogger(__name__)
@@ -115,8 +114,9 @@ Start-Sleep -Milliseconds 120
 Write-Output ("OK:" + $procs.MainWindowTitle)
 """
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    ps_bin = shutil.which("powershell") or "powershell.exe"
     proc = subprocess.run(
-        ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
+        [ps_bin, "-NoProfile", "-STA", "-Command", ps_script],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -150,8 +150,9 @@ Write-Output ("OK:" + $procs.MainWindowTitle)
 
 def _wake_macos(keyword: str, text: str, send_enter: bool = True) -> Dict[str, Any]:
     """Activate matching app/window on macOS via AppleScript + pbcopy."""
+    pbcopy_bin = shutil.which("pbcopy") or "/usr/bin/pbcopy"
     subprocess.run(
-        ["pbcopy"],
+        [pbcopy_bin],
         input=text,
         text=True,
         encoding="utf-8",
@@ -172,8 +173,9 @@ tell application "System Events"
     return "OK:" & procName
 end tell
 '''
+    osa_bin = shutil.which("osascript") or "/usr/bin/osascript"
     proc = subprocess.run(
-        ["osascript", "-e", applescript],
+        [osa_bin, "-e", applescript],
         capture_output=True,
         text=True,
         encoding="utf-8",

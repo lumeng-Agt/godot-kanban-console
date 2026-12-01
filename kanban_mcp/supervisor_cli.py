@@ -8,20 +8,23 @@ no MCP server configuration required.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
+import logging
 import os
 import sys
 import time
-import urllib.request
 from typing import Any, Dict, Optional
+
+logger = logging.getLogger(__name__)
 
 
 def _configure_utf8_io() -> None:
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Stream reconfigure skipped: %s", exc)
 
 
 def _try_web_api(
@@ -32,24 +35,23 @@ def _try_web_api(
     """Forward to live `kanban-web` (default 127.0.0.1:5001) when available so Web UI live logs sync."""
     if os.environ.get("KANBAN_NO_WEB_BRIDGE") == "1":
         return None
-    port = os.environ.get("KANBAN_WEB_PORT", "5001")
+    port = int(os.environ.get("KANBAN_WEB_PORT", "5001"))
     host = os.environ.get("KANBAN_WEB_HOST", "127.0.0.1")
-    url = f"http://{host}:{port}{path}"
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
     try:
         if payload is None:
-            req = urllib.request.Request(url, method="GET")
+            conn.request("GET", path)
         else:
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            if 200 <= resp.status < 300:
-                return json.loads(resp.read().decode("utf-8"))
-    except Exception:
-        return None
+            body = json.dumps(payload).encode("utf-8")
+            conn.request("POST", path, body=body, headers={"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        raw = resp.read()
+        if 200 <= resp.status < 300:
+            return json.loads(raw.decode("utf-8"))
+    except Exception as exc:
+        logger.debug("Web API bridge unavailable: %s", exc)
+    finally:
+        conn.close()
     return None
 
 
@@ -77,8 +79,8 @@ def _get_local_db():
     db = KanbanDB()
     try:
         auto_migrate(db._backend)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("CLI auto_migrate warning: %s", exc)
     return db
 
 

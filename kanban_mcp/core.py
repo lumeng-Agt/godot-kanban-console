@@ -1614,8 +1614,8 @@ class KanbanDB:
                         item_id=item_id,
                         force=True,
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Auto-unlock on unlink skipped: %s", exc)
             return {'success': True}
         return {'success': False, 'error': 'Link not found'}
 
@@ -1647,8 +1647,8 @@ class KanbanDB:
                     cursor.execute("""
                         CREATE TABLE IF NOT EXISTS file_locks (
                             id INT AUTO_INCREMENT PRIMARY KEY,
-                            project_id VARCHAR(64) NOT NULL,
-                            file_path VARCHAR(512) NOT NULL,
+                            project_id CHAR(16) NOT NULL,
+                            file_path VARCHAR(500) NOT NULL,
                             item_id INT DEFAULT NULL,
                             role_id VARCHAR(128) NOT NULL,
                             locked_at VARCHAR(64) NOT NULL,
@@ -1657,7 +1657,7 @@ class KanbanDB:
                             UNIQUE KEY uq_project_file_lock (project_id, file_path),
                             CONSTRAINT fk_file_locks_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
                             CONSTRAINT fk_file_locks_item FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE CASCADE
-                        )
+                        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
                     """)
             self._file_locks_table_ready = True
         except Exception as exc:
@@ -1830,8 +1830,8 @@ class KanbanDB:
                                 INSERT INTO item_files (item_id, file_path, line_start, line_end)
                                 VALUES (%s, %s, NULL, NULL)
                             """), (clean_item_id, norm_fp))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Auto-unlock on unlink skipped: %s", exc)
 
         return {
             "success": True,
@@ -1961,8 +1961,8 @@ class KanbanDB:
                     self._sql("DELETE FROM file_locks WHERE item_id = %s"),
                     (item_id,),
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Release item locks skipped: %s", exc)
 
     def _notify_status_transition(
         self,
@@ -3825,24 +3825,23 @@ class KanbanMCPServer:
             """Bridge to running kanban-web (port 5001) when available so Web UI live logs stay in sync."""
             if os.environ.get("PYTEST_CURRENT_TEST"):
                 return None
-            import urllib.request
-            port = os.environ.get("KANBAN_WEB_PORT", "5001")
-            url = f"http://127.0.0.1:{port}{path}"
+            import http.client
+            port = int(os.environ.get("KANBAN_WEB_PORT", "5001"))
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2.0)
             try:
                 if payload is None:
-                    req = urllib.request.Request(url, method="GET")
+                    conn.request("GET", path)
                 else:
-                    req = urllib.request.Request(
-                        url,
-                        data=json.dumps(payload).encode("utf-8"),
-                        headers={"Content-Type": "application/json"},
-                        method="POST",
-                    )
-                with urllib.request.urlopen(req, timeout=2.0) as resp:
-                    if resp.status == 200:
-                        return json.loads(resp.read().decode("utf-8"))
-            except Exception:
-                return None
+                    body = json.dumps(payload).encode("utf-8")
+                    conn.request("POST", path, body=body, headers={"Content-Type": "application/json"})
+                resp = conn.getresponse()
+                raw = resp.read()
+                if resp.status == 200:
+                    return json.loads(raw.decode("utf-8"))
+            except Exception as exc:
+                logger.debug("Web supervisor bridge unavailable: %s", exc)
+            finally:
+                conn.close()
             return None
 
         @self.tool("get_godot_console_roles")

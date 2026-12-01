@@ -98,8 +98,8 @@ class SQLiteBackend(DatabaseBackend):
         for conn in conns:
             try:
                 conn.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("SQLite connection close ignored: %s", exc)
 
     @contextmanager
     def db_cursor(self, dictionary=False, commit=False):

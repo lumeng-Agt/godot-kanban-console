@@ -435,10 +435,9 @@ class TestSupervisorAutoDispatchPipeline:
             assert runs_resp.status_code == 200
             assert runs_resp.get_json()["success"] is True
 
-
     def test_any_ai_tool_as_supervisor_planner_multi_card(self, isolated_env):
         """Verify Codex / DeepSeek Harness / custom CLI can act as Supervisor planner to split & run cards."""
-        from kanban_mcp.supervisor import SupervisorOrchestrator, _build_command_and_stdin, resolve_runner_for_app
+        from kanban_mcp.supervisor import SupervisorOrchestrator, _build_command_and_stdin
 
         db = isolated_env["db"]
         proj_dir = str(isolated_env["godot_proj"])

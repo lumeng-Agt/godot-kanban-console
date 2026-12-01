@@ -103,8 +103,8 @@ def detect_headless_runners() -> Dict[str, Dict[str, Any]]:
                 bundled = matches[-1] / "app" / "resources" / "codex.exe"
                 if bundled.exists():
                     codex_bin = str(bundled)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Probe WindowsApps Codex skipped: %s", exc)
 
     claude_bin = _which_executable(["claude.exe", "claude.cmd", "claude"])
     dsh_bin = _which_executable(["dsh.cmd", "dsh.exe", "dsh", "deepseek-harness"])
@@ -456,8 +456,8 @@ def parse_supervisor_plan_output(raw_output: str, fallback_requirement: str, fal
                         })
                 if parsed:
                     return parsed
-        except Exception:
-            continue
+        except Exception as exc:
+            logger.debug("Parse planner JSON candidate skipped: %s", exc)
 
     first_line = fallback_requirement.splitlines()[0].strip()
     default_title = (fallback_title or "").strip() or (first_line[:60] + ("..." if len(first_line) > 60 else ""))
@@ -618,15 +618,16 @@ class SupervisorOrchestrator:
         if proc and proc.poll() is None:
             try:
                 if IS_WINDOWS:
+                    taskkill_bin = shutil.which("taskkill") or "taskkill.exe"
                     subprocess.run(
-                        ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                        [taskkill_bin, "/F", "/T", "/PID", str(proc.pid)],
                         capture_output=True,
                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     )
                 else:
                     proc.terminate()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Stop subprocess warning: %s", exc)
 
         self._append_log(rid, "⏹ 已收到人工停止指令，正在中止当前后台智能体进程...")
         with self._lock:
@@ -1369,20 +1370,20 @@ class SupervisorOrchestrator:
                 try:
                     proc.stdin.write(stdin_payload)
                     proc.stdin.close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Subprocess stdin write closed early: %s", exc)
 
             start_ts = time.time()
-            assert proc.stdout is not None
-            for raw_line in proc.stdout:
-                line = raw_line.rstrip("\r\n")
-                collected.append(line)
-                stripped = line.strip()
-                if stripped and len(stripped) <= 180:
-                    self._append_log(run_id, f"  │ {stripped}")
-                if time.time() - start_ts > timeout_sec:
-                    proc.kill()
-                    raise TimeoutError(f"单阶段执行超过 {timeout_sec} 秒超时上限")
+            if proc.stdout is not None:
+                for raw_line in proc.stdout:
+                    line = raw_line.rstrip("\r\n")
+                    collected.append(line)
+                    stripped = line.strip()
+                    if stripped and len(stripped) <= 180:
+                        self._append_log(run_id, f"  │ {stripped}")
+                    if time.time() - start_ts > timeout_sec:
+                        proc.kill()
+                        raise TimeoutError(f"单阶段执行超过 {timeout_sec} 秒超时上限")
 
             proc.wait(timeout=15)
             return proc.returncode or 0, "\n".join(collected)
