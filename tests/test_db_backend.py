@@ -193,11 +193,14 @@ class TestBackendFactory(unittest.TestCase):
         from kanban_mcp.db import create_backend
         from kanban_mcp.db.mysql_backend import MySQLBackend
         with patch('kanban_mcp.db.mysql_backend.MySQLConnectionPool'):
-            with patch.dict(os.environ, {
+            env = os.environ.copy()
+            env.pop('KANBAN_BACKEND', None)
+            env.update({
                 'KANBAN_DB_USER': 'test',
                 'KANBAN_DB_PASSWORD': 'test',
                 'KANBAN_DB_NAME': 'test',
-            }):
+            })
+            with patch.dict(os.environ, env, clear=True):
                 backend = create_backend()
         self.assertIsInstance(backend, MySQLBackend)
 
@@ -299,6 +302,7 @@ class TestBackendFactory(unittest.TestCase):
         with patch('kanban_mcp.db.mysql_backend.MySQLConnectionPool') \
                 as mock_pool:  # noqa: F841
             backend = create_backend(
+                backend_type='mysql',
                 user='myuser', password='mypass', database='mydb',
                 pool_size=3)
         self.assertEqual(backend.config['user'], 'myuser')
@@ -556,6 +560,7 @@ class TestKanbanDBWithBackend(unittest.TestCase):
         from kanban_mcp.core import KanbanDB
         with patch('kanban_mcp.db.mysql_backend.MySQLConnectionPool'):
             with patch.dict(os.environ, {
+                'KANBAN_BACKEND': 'mysql',
                 'KANBAN_DB_USER': 'test',
                 'KANBAN_DB_PASSWORD': 'test',
                 'KANBAN_DB_NAME': 'test',

@@ -150,7 +150,7 @@ def api_export():
         limit: Max items (default: 500)
         download: If true, set Content-Disposition header (default: false)
     """
-    project_id = request.args.get('project', '')
+    project_id = request.args.get('project') or request.args.get('project_id', '')
     if not project_id:
         return jsonify({'error': 'project parameter required'}), 400
 
@@ -285,7 +285,7 @@ def api_create_item():
 @app.route('/api/items', methods=['GET'])
 def api_list_items():
     """List items for a project (for dropdown selection)."""
-    project_id = request.args.get('project', '')
+    project_id = request.args.get('project') or request.args.get('project_id', '')
     if not project_id:
         return jsonify({'items': []})
 
@@ -372,7 +372,7 @@ def api_delete_project(project_id):
 @app.route('/api/tags', methods=['GET'])
 def api_list_tags():
     """Get all tags for a project."""
-    project_id = request.args.get('project', '')
+    project_id = request.args.get('project') or request.args.get('project_id', '')
     if not project_id:
         return jsonify({'tags': []})
     tags = db.get_project_tags(project_id)
@@ -422,7 +422,7 @@ def api_delete_tag(tag_id):
 @app.route('/api/epics', methods=['GET'])
 def api_list_epics():
     """Get all epics for a project (for parent selector dropdown)."""
-    project_id = request.args.get('project', '')
+    project_id = request.args.get('project') or request.args.get('project_id', '')
     if not project_id:
         return jsonify({'epics': []})
 
@@ -448,7 +448,7 @@ def api_get_item_children(item_id):
 @app.route('/api/search', methods=['GET'])
 def api_search():
     """Full-text search across items and updates."""
-    project_id = request.args.get('project', '')
+    project_id = request.args.get('project') or request.args.get('project_id', '')
     query = request.args.get('q', '')
 
     if not project_id:
@@ -478,7 +478,7 @@ def api_semantic_search():
             (item,decision,update). Empty = all
         threshold: Minimum similarity 0.0-1.0 (default: 0.0)
     """
-    project_id = request.args.get('project', '')
+    project_id = request.args.get('project') or request.args.get('project_id', '')
     query = request.args.get('q', '')
 
     if not project_id:
@@ -704,6 +704,333 @@ def api_get_project_timeline(project_id):
 
 STATUSES = ['backlog', 'todo', 'in_progress', 'review', 'done', 'closed']
 
+STATUS_NAMES_ZH = {
+    'backlog': '待规划池',
+    'todo': '待设计 / 待办',
+    'in_progress': '开发中',
+    'review': '待审查',
+    'done': '已完成',
+    'closed': '已归档',
+}
+
+TYPE_NAMES_ZH = {
+    'feature': '功能特性',
+    'issue': '问题修复',
+    'todo': '待办事项',
+    'epic': '大型史诗',
+    'diary': '开发日志',
+    'question': '待决疑问',
+}
+
+
+# --- Godot Console, File Locks & Desktop Window Wakeup API Routes ---
+
+@app.route('/api/godot/state', methods=['GET'])
+def api_godot_state():
+    """Return Godot console config, scanned roles, MCP config snippets, and active locks."""
+    from kanban_mcp.godot_console import (
+        STATUS_LABELS_ZH,
+        detect_godot_project,
+        generate_mcp_configs,
+        get_notifications_since,
+        load_console_config,
+        scan_godot_roles,
+    )
+
+    from kanban_mcp.supervisor import SUPERVISOR, detect_headless_runners
+
+    project_id = request.args.get('project') or request.args.get('project_id', '')
+    cfg = load_console_config()
+    roles = scan_godot_roles()
+    mcp_cfgs = generate_mcp_configs(db=db, godot_project_dir=cfg.get('godot_project_dir', ''))
+    locks = db.list_locked_files(project_id) if project_id else []
+    seq, _ = get_notifications_since(0)
+
+    return jsonify({
+        'success': True,
+        'config': cfg,
+        'project_info': detect_godot_project(cfg.get('godot_project_dir', '')),
+        'roles': roles,
+        'mcp_configs': mcp_cfgs,
+        'locks': locks,
+        'status_options': STATUS_LABELS_ZH,
+        'notification_seq': seq,
+        'headless_runners': detect_headless_runners(),
+        'supervisor_runs': SUPERVISOR.list_runs(limit=10),
+    })
+
+
+@app.route('/api/godot/dirs', methods=['GET'])
+def api_godot_dirs():
+    """Browse local directories to pick a Godot 4 project folder."""
+    from kanban_mcp.godot_console import list_browse_dirs
+    path_arg = request.args.get('path', None)
+    return jsonify(list_browse_dirs(path_arg))
+
+
+@app.route('/api/godot/detect', methods=['GET'])
+def api_godot_detect():
+    """Inspect a path for project.godot and engine version."""
+    from kanban_mcp.godot_console import detect_godot_project
+    path_arg = request.args.get('path', '')
+    return jsonify(detect_godot_project(path_arg))
+
+
+@app.route('/api/godot/prepare', methods=['POST'])
+def api_godot_prepare():
+    """One-click clone/update GodotPrompter & link skills into Godot project."""
+    from kanban_mcp.godot_console import generate_mcp_configs, prepare_godot_prompter
+    data = request.get_json() or {}
+    proj_dir = (data.get('godot_project_dir') or '').strip()
+    result = prepare_godot_prompter(godot_project_dir=proj_dir, db=db)
+    if not result.get('success'):
+        return jsonify(result), 400
+    result['mcp_configs'] = generate_mcp_configs(db=db, godot_project_dir=proj_dir)
+    return jsonify(result)
+
+
+@app.route('/api/godot/config', methods=['POST'])
+def api_godot_save_config():
+    """Save Godot project dir, role-to-column bindings, exclusive MCP flag, & auto-wakeup toggle."""
+    from kanban_mcp.godot_console import (
+        detect_godot_project,
+        generate_mcp_configs,
+        save_console_config,
+        scan_godot_roles,
+    )
+    data = request.get_json() or {}
+    cfg = save_console_config(data)
+
+    project_id = None
+    proj_dir = (cfg.get('godot_project_dir') or '').strip()
+    if proj_dir and os.path.isdir(proj_dir):
+        det = detect_godot_project(proj_dir)
+        project_id = db.ensure_project(proj_dir, det.get('project_name') or None)
+
+    return jsonify({
+        'success': True,
+        'config': cfg,
+        'project_id': project_id,
+        'roles': scan_godot_roles(),
+        'mcp_configs': generate_mcp_configs(db=db, godot_project_dir=proj_dir),
+    })
+
+
+@app.route('/api/locks', methods=['GET'])
+def api_list_locks():
+    """List active file locks for a project."""
+    project_id = request.args.get('project') or request.args.get('project_id', '')
+    if not project_id:
+        return jsonify({'success': False, 'error': 'project parameter required'}), 400
+    item_id = request.args.get('item_id', type=int)
+    locks = db.list_locked_files(project_id, item_id=item_id)
+    return jsonify({'success': True, 'count': len(locks), 'locks': locks})
+
+
+@app.route('/api/locks', methods=['POST'])
+def api_create_lock():
+    """Acquire advisory file locks via HTTP API."""
+    data = request.get_json() or {}
+    project_id = data.get('project_id', '')
+    file_paths = data.get('file_paths', [])
+    role_id = data.get('role_id', '')
+    item_id = data.get('item_id')
+    timeout_minutes = data.get('timeout_minutes', 30)
+
+    if not project_id or not file_paths or not role_id:
+        return jsonify({
+            'success': False,
+            'error': 'project_id, file_paths, and role_id required',
+        }), 400
+
+    res = db.lock_files(
+        project_id=project_id,
+        file_paths=file_paths,
+        role_id=role_id,
+        item_id=item_id,
+        timeout_minutes=timeout_minutes,
+    )
+    status_code = 409 if res.get('conflict') else (200 if res.get('success') else 400)
+    return jsonify(res), status_code
+
+
+@app.route('/api/locks/unlock', methods=['POST'])
+def api_force_unlock():
+    """Force-unlock files from Web UI (by file_paths, item_id, role_id, or lock_id)."""
+    data = request.get_json() or {}
+    project_id = data.get('project_id', '')
+    file_paths = data.get('file_paths') or data.get('file_path')
+    item_id = data.get('item_id')
+    role_id = data.get('role_id')
+    lock_id = data.get('lock_id')
+
+    if lock_id is not None:
+        db._ensure_file_locks_table()
+        with db._db_cursor(commit=True) as cursor:
+            cursor.execute(
+                db._sql("DELETE FROM file_locks WHERE id = %s"),
+                (int(lock_id),),
+            )
+            return jsonify({'success': True, 'unlocked_count': cursor.rowcount})
+
+    if not project_id and item_id:
+        item = db.get_item(int(item_id))
+        if item:
+            project_id = item['project_id']
+
+    if not project_id:
+        return jsonify({'success': False, 'error': 'project_id or valid item_id required'}), 400
+
+    res = db.unlock_files(
+        project_id=project_id,
+        file_paths=file_paths,
+        role_id=role_id,
+        item_id=item_id,
+        force=True,
+    )
+    return jsonify(res)
+
+
+@app.route('/api/godot/wakeup', methods=['POST'])
+def api_godot_wakeup():
+    """Manually wake up the desktop AI window bound to a role or Kanban column."""
+    from kanban_mcp.godot_console import (
+        get_role_for_status,
+        push_notification,
+        scan_godot_roles,
+    )
+    from kanban_mcp.window_wakeup import DEFAULT_WAKEUP_PROMPT, wake_desktop_window
+
+    data = request.get_json() or {}
+    role_id = (data.get('role_id') or '').strip()
+    status_name = (data.get('status') or '').strip()
+    window_kw = (data.get('window_keyword') or '').strip()
+    prompt_text = (data.get('prompt') or DEFAULT_WAKEUP_PROMPT).strip()
+    item_id = data.get('item_id')
+
+    matched_role = None
+    if role_id:
+        matched_role = next((r for r in scan_godot_roles() if r['id'] == role_id), None)
+    elif status_name:
+        matched_role = get_role_for_status(status_name)
+
+    if matched_role and not window_kw:
+        window_kw = matched_role.get('window_keyword') or matched_role.get('desktop_app') or ''
+
+    wake_res = wake_desktop_window(window_keyword=window_kw, prompt_text=prompt_text)
+    role_zh = matched_role['title_zh'] if matched_role else (window_kw or '目标角色')
+
+    if not wake_res['ok']:
+        push_notification({
+            'kind': 'wakeup_result',
+            'auto_wakeup': False,
+            'ok': False,
+            'fallback': True,
+            'item_id': item_id,
+            'role_id': role_id or (matched_role['id'] if matched_role else ''),
+            'role_zh': role_zh,
+            'window_keyword': window_kw,
+            'message': wake_res['message'],
+        })
+
+    return jsonify({
+        'success': True,
+        'wakeup': {
+            **wake_res,
+            'role_zh': role_zh,
+            'window_keyword': window_kw,
+            'prompt': prompt_text,
+        },
+    })
+
+
+@app.route('/api/godot/notifications', methods=['GET'])
+def api_godot_notifications():
+    """Poll status-transition / wakeup fallback notifications for Web UI banner + sound."""
+    from kanban_mcp.godot_console import get_notifications_since
+    after_seq = request.args.get('after_seq', type=int)
+    if after_seq is None:
+        after_seq = request.args.get('after', default=0, type=int)
+    latest_seq, items = get_notifications_since(after_seq)
+    return jsonify({
+        'success': True,
+        'latest_seq': latest_seq,
+        'notifications': items,
+    })
+
+
+# --- Supervisor (总控 AI) Headless Dispatch API Routes ---
+
+@app.route('/api/supervisor/dispatch', methods=['POST'])
+def api_supervisor_dispatch():
+    """Dispatch either a new requirement or an existing card to configured background AI tools."""
+    from kanban_mcp.supervisor import SUPERVISOR
+
+    data = request.get_json() or {}
+    item_id = data.get('item_id')
+    wait_flag = bool(data.get('wait', False))
+
+    if item_id:
+        auto_pipeline = bool(data.get('auto_pipeline', True))
+        res = SUPERVISOR.start_card_pipeline(
+            db=db,
+            item_id=int(item_id),
+            auto_pipeline=auto_pipeline,
+            wait=wait_flag,
+        )
+        return jsonify(res), (200 if res.get('success') else 400)
+
+    requirement = (data.get('requirement') or '').strip()
+    if not requirement:
+        return jsonify({'success': False, 'error': '请输入功能需求描述或指定任务卡片 ID'}), 400
+
+    res = SUPERVISOR.dispatch_requirement(
+        db=db,
+        requirement=requirement,
+        title=(data.get('title') or '').strip(),
+        project_dir=(data.get('project_dir') or '').strip(),
+        start_stage=(data.get('start_stage') or 'todo').strip(),
+        initial_decision=(data.get('initial_decision') or '').strip(),
+        supervisor_app=(data.get('supervisor_app') or '').strip(),
+        supervisor_model=(data.get('supervisor_model') or '').strip(),
+        use_configured_supervisor=bool(data.get('use_configured_supervisor', False)),
+        wait=wait_flag,
+    )
+    return jsonify(res), (200 if res.get('success') else 400)
+
+
+@app.route('/api/supervisor/runs', methods=['GET'])
+def api_supervisor_runs():
+    """Get active and recent Supervisor background runs and logs."""
+    from kanban_mcp.supervisor import SUPERVISOR, detect_headless_runners
+
+    run_id = request.args.get('run_id', default=0, type=int)
+    item_id = request.args.get('item_id', default=0, type=int)
+    if run_id:
+        run = SUPERVISOR.get_run(run_id)
+        if not run:
+            return jsonify({'success': False, 'error': f'未找到运行任务 #{run_id}'}), 404
+        return jsonify({'success': True, 'run': run})
+
+    return jsonify({
+        'success': True,
+        'runs': SUPERVISOR.list_runs(limit=15, item_id=item_id if item_id else None),
+        'headless_runners': detect_headless_runners(),
+    })
+
+
+@app.route('/api/supervisor/stop', methods=['POST'])
+def api_supervisor_stop():
+    """Stop an active background Supervisor run."""
+    from kanban_mcp.supervisor import SUPERVISOR
+
+    data = request.get_json() or {}
+    run_id = data.get('run_id')
+    if not run_id:
+        return jsonify({'success': False, 'error': 'run_id required'}), 400
+    res = SUPERVISOR.stop_run(int(run_id))
+    return jsonify(res), (200 if res.get('success') else 404)
+
 
 def get_all_relationships(project_id):
     """Get relationships for all items in a project, organized by item."""
@@ -815,6 +1142,18 @@ def index():
         projects = cursor.fetchall()
 
     current_project = request.args.get('project', '')
+    if not current_project and projects and not os.environ.get('PYTEST_CURRENT_TEST'):
+        from kanban_mcp.godot_console import load_console_config as _load_cfg
+        cfg_dir = (_load_cfg().get('godot_project_dir') or '').strip()
+        if cfg_dir and os.path.exists(cfg_dir):
+            norm_cfg = os.path.normcase(os.path.realpath(cfg_dir))
+            for p in projects:
+                if p.get('directory_path') and os.path.exists(p['directory_path']):
+                    if os.path.normcase(os.path.realpath(p['directory_path'])) == norm_cfg:
+                        current_project = p['id']
+                        break
+        if not current_project and len(projects) == 1:
+            current_project = projects[0]['id']
     items_by_status = {}
     relationships = {}
 
@@ -880,15 +1219,45 @@ def index():
                 current_project_dir = p['directory_path']
                 break
 
+    # Godot console state & active file locks for board badges
+    from kanban_mcp.godot_console import load_console_config, scan_godot_roles
+    godot_config = load_console_config()
+    godot_roles = scan_godot_roles()
+    roles_by_status = {}
+    for r in godot_roles:
+        bs = r.get('bound_status')
+        if bs and bs not in roles_by_status:
+            roles_by_status[bs] = r
+
+    active_locks = []
+    locks_by_item = {}
+    if current_project:
+        try:
+            active_locks = db.list_locked_files(current_project)
+            for lk in active_locks:
+                iid = lk.get('item_id')
+                if iid:
+                    locks_by_item.setdefault(iid, []).append(lk)
+        except Exception:
+            active_locks = []
+            locks_by_item = {}
+
     return render_template(
         'index.html',
         projects=projects,
         current_project=current_project,
         current_project_dir=current_project_dir,
         statuses=STATUSES,
+        status_names_zh=STATUS_NAMES_ZH,
+        type_names_zh=TYPE_NAMES_ZH,
         items_by_status=items_by_status,
         relationships=relationships,
-        epic_progress=epic_progress
+        epic_progress=epic_progress,
+        godot_config=godot_config,
+        godot_roles=godot_roles,
+        roles_by_status=roles_by_status,
+        active_locks=active_locks,
+        locks_by_item=locks_by_item,
     )
 
 

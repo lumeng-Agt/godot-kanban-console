@@ -48,6 +48,8 @@ class SQLiteBackend(DatabaseBackend):
                 _get_default_db_path())
 
         self._local = threading.local()
+        self._conns_lock = threading.Lock()
+        self._all_conns = []
 
         if self._db_path == ':memory:':
             # Unique shared-cache URI so each Backend instance gets its
@@ -76,13 +78,28 @@ class SQLiteBackend(DatabaseBackend):
             conn = sqlite3.connect(
                 self._connect_uri,
                 uri=self._use_uri,
-                detect_types=sqlite3.PARSE_DECLTYPES)
+                detect_types=sqlite3.PARSE_DECLTYPES,
+                check_same_thread=False)
             if self._db_path != ':memory:':
                 conn.execute('PRAGMA journal_mode=WAL')
             conn.execute('PRAGMA foreign_keys=ON')
             conn.execute('PRAGMA busy_timeout=5000')
             self._local.conn = conn
+            with self._conns_lock:
+                self._all_conns.append(conn)
         return conn
+
+    def close(self) -> None:
+        """Close all SQLite connections opened by this backend instance."""
+        with self._conns_lock:
+            conns = list(self._all_conns)
+            self._all_conns.clear()
+        self._local.conn = None
+        for conn in conns:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     @contextmanager
     def db_cursor(self, dictionary=False, commit=False):

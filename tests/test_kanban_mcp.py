@@ -464,7 +464,7 @@ class TestKanbanMCPServerState(unittest.TestCase):
         self.assertTrue(result['success'])
         self.assertEqual(
             result['directory_path'],
-            self.test_project_path)
+            os.path.realpath(self.test_project_path))
 
     def test_tools_use_current_project_when_not_specified(self):
         """Tools should use current project."""
@@ -654,11 +654,10 @@ class TestConnectionPooling(unittest.TestCase):
         self.assertIsNotNone(self.db._backend)
         self.assertIn(self.db._backend.backend_type, ('mysql', 'sqlite'))
 
-    @unittest.skipIf(
-        os.environ.get('KANBAN_BACKEND') == 'sqlite',
-        "MySQL-specific pool test")
     def test_get_connection_returns_pooled_connection(self):
         """Backend pool should return working connections."""
+        if self.db._backend.backend_type == 'sqlite':
+            self.skipTest("MySQL-specific pool test")
         conn = self.db._backend._get_connection()
         self.assertIsNotNone(conn)
         self.assertTrue(
@@ -684,11 +683,10 @@ class TestConnectionPooling(unittest.TestCase):
                 self.test_project_path))
         self.assertEqual(len(items), 10)
 
-    @unittest.skipIf(
-        os.environ.get('KANBAN_BACKEND') == 'sqlite',
-        "MySQL-specific pool test")
     def test_pool_size_configurable(self):
         """Pool size should be configurable at init."""
+        if self.db._backend.backend_type == 'sqlite':
+            self.skipTest("MySQL-specific pool test")
         from kanban_mcp.core import KanbanDB
         db = KanbanDB(pool_size=3)
         self.assertEqual(db._backend._pool.pool_size, 3)
@@ -4621,7 +4619,12 @@ class TestPathResolution(unittest.TestCase):
             real_dir = os.path.join(tmpdir, "real")
             os.makedirs(real_dir)
             link_dir = os.path.join(tmpdir, "link")
-            os.symlink(real_dir, link_dir)
+            try:
+                os.symlink(real_dir, link_dir)
+            except OSError as exc:
+                if getattr(exc, "winerror", None) == 1314:
+                    self.skipTest("Windows symlink requires privilege")
+                raise
             h_real = KanbanDB.hash_project_path(real_dir)
             h_link = KanbanDB.hash_project_path(link_dir)
             self.assertEqual(h_real, h_link)
@@ -4634,7 +4637,12 @@ class TestPathResolution(unittest.TestCase):
             real_dir = os.path.join(tmpdir, "real")
             os.makedirs(real_dir)
             link_dir = os.path.join(tmpdir, "link")
-            os.symlink(real_dir, link_dir)
+            try:
+                os.symlink(real_dir, link_dir)
+            except OSError as exc:
+                if getattr(exc, "winerror", None) == 1314:
+                    self.skipTest("Windows symlink requires privilege")
+                raise
 
             db = MagicMock(spec=KanbanDB)
             db.hash_project_path = KanbanDB.hash_project_path

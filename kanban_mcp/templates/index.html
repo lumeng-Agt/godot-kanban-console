@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Kanban Board</title>
+    <title>Godot 4 多智能体协作看板控制台</title>
     <!-- Fonts and Icons -->
     <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&display=swap" rel="stylesheet">
     <link href="https://fonts.googleapis.com/icon?family=Material+Icons" rel="stylesheet">
@@ -13,12 +13,34 @@
     <header class="app-bar">
         <div class="app-title">
             <i class="material-icons">view_kanban</i>
-            Kanban Board
+            <span>Godot 4 多智能体协作看板</span>
         </div>
         <div class="app-bar-controls">
+            <button class="console-btn primary" type="button" onclick="toggleGodotConsolePanel()">
+                <i class="material-icons" style="font-size:17px;">smart_toy</i>
+                <span>Godot 角色控制台</span>
+            </button>
+
+            <button class="console-btn" type="button" onclick="openMcpConfigModal()">
+                <i class="material-icons" style="font-size:17px;">integration_instructions</i>
+                <span>接入任意 AI / MCP 配置</span>
+            </button>
+
+            <button class="console-btn warn" type="button" onclick="openLocksManagerModal()" title="查看并强制解除场景文件防冲突锁">
+                <i class="material-icons" style="font-size:17px;">lock</i>
+                <span>文件锁 (<span id="header-locks-count">{{ active_locks|length if active_locks is defined else 0 }}</span>)</span>
+            </button>
+
+            <label class="wakeup-toggle-pill" title="默认关闭；开启后当卡片流转到下一列时，尝试自动激活对应桌面端窗口并粘贴发送“查收新任务”">
+                <input type="checkbox" id="global-auto-wakeup-toggle"
+                       {% if godot_config is defined and godot_config.auto_wakeup_enabled %}checked{% endif %}
+                       onchange="toggleGlobalAutoWakeup(this.checked)">
+                <span>自动唤醒窗口</span>
+            </label>
+
             <div class="project-select-wrapper">
                 <select class="project-select" onchange="window.location.href='/?project=' + this.value">
-                    <option value="">Select project...</option>
+                    <option value="">选择看板项目...</option>
                     {% for p in projects %}
                     <option value="{{ p.id }}" {% if p.id == current_project %}selected{% endif %}>{{ p.name }}</option>
                     {% endfor %}
@@ -26,43 +48,123 @@
                 <i class="material-icons select-arrow">arrow_drop_down</i>
             </div>
             {% if current_project %}
-            <button class="delete-project-btn" onclick="confirmDeleteProject('{{ current_project }}', '{{ projects|selectattr('id', 'equalto', current_project)|map(attribute='name')|first|default('Unknown Project') }}')" title="Delete project">
+            <button class="delete-project-btn" onclick="confirmDeleteProject('{{ current_project }}', '{{ projects|selectattr('id', 'equalto', current_project)|map(attribute='name')|first|default('未知项目') }}')" title="删除当前项目">
                 <i class="material-icons">delete</i>
             </button>
             {% endif %}
         </div>
     </header>
 
+    <!-- 窗口唤醒降级通知横幅（带提示音与一键复制） -->
+    <div class="wakeup-banner" id="wakeup-banner">
+        <span id="wakeup-banner-text">🔔 任务已流转，请切换到对应桌面端 AI 软件查收新任务。</span>
+        <div style="display:flex; gap:8px; align-items:center;">
+            <button class="console-btn sm" type="button" onclick="copyTextToClipboard('查收新任务', '已复制“查收新任务”！')">复制“查收新任务”</button>
+            <button class="console-btn sm" type="button" onclick="dismissWakeupBanner()">知道了</button>
+        </div>
+    </div>
+
+    <!-- 新增：Godot 角色控制台折叠面板 -->
+    <section class="godot-console-drawer" id="godot-console-drawer">
+        <div class="godot-project-bar">
+            <strong style="font-size:13.5px; color:#93c5fd;">🎮 本地 Godot 4 项目目录：</strong>
+            <input type="text" id="godot-project-dir-input"
+                   value="{{ godot_config.godot_project_dir if godot_config is defined and godot_config.godot_project_dir else current_project_dir }}"
+                   placeholder="例如：D:\Projects\my-godot-game（可点击右侧浏览选择）">
+            <button class="console-btn" type="button" onclick="openGodotDirPicker()">📂 浏览选择</button>
+            <button class="console-btn primary" type="button" id="btn-prepare-godot" onclick="prepareGodotPrompterOneClick()">⚡ 一键准备 GodotPrompter</button>
+            <button class="console-btn success" type="button" onclick="saveGodotConsoleConfig(false)">💾 保存角色绑定</button>
+            <span id="godot-project-detect-msg" style="font-size:12px; color:#86efac; width:100%;"></span>
+        </div>
+        <div class="godot-roles-grid" id="godot-roles-grid"></div>
+    </section>
+
     {% if current_project %}
-    <!-- Filter Bar -->
+    <!-- 👑 总控 AI 一键派单与后台静默执行监控栏（支持任意 AI 工具担任总控） -->
+    <section class="supervisor-bar" id="supervisor-bar">
+        <div class="supervisor-input-row">
+            <span class="supervisor-badge">👑 总控自动派单</span>
+            <select id="supervisor-engine-select" class="supervisor-engine-select" onchange="onSupervisorEngineChange()" title="选择网页派单时由哪个 AI 工具担任总控拆卡；你也可以直接在外部 Codex / DeepSeek Harness / Claude 等任意工具里提需求接管看板">
+                <option value="">⚡ 直接按看板列流转（或外部 AI 当总控）</option>
+                <option value="Codex">🤖 Codex 担任总控（自动拆卡统筹）</option>
+                <option value="DeepSeek Harness">🐋 DeepSeek Harness (dsh) 担任总控</option>
+                <option value="Claude">🧠 Claude Code 担任总控</option>
+                <option value="Copilot">✈️ Copilot CLI 担任总控</option>
+                <option value="__custom__">🛠️ 自定义任意 AI 工具命令...</option>
+            </select>
+            <input type="text" id="supervisor-custom-input" class="supervisor-custom-input"
+                   style="display:none;"
+                   placeholder="填任意 AI 命令，如 opencode / kimi / my-ai --task {prompt_file}"
+                   onblur="saveSupervisorSelection()">
+            <input type="text" id="supervisor-req-input"
+                   placeholder="输入需求一键派发，或直接在 Codex / DeepSeek Harness / Claude / 任意 AI 工具里提需求自动接管..."
+                   onkeydown="if(event.key==='Enter'){event.preventDefault();dispatchRequirementFromWeb();}">
+            <button class="console-btn primary" type="button" id="btn-supervisor-dispatch" onclick="dispatchRequirementFromWeb()">
+                🚀 一键派发后台完成
+            </button>
+            <button class="console-btn" type="button" onclick="copyUniversalSupervisorPrompt()" title="复制通用总控接管规范，粘贴到任意 AI 软件即可让它当总控接管看板">
+                📋 复制总控指令
+            </button>
+            <button class="console-btn" type="button" onclick="toggleSupervisorLogs()">
+                📜 后台进度 (<span id="supervisor-active-count">0</span>)
+            </button>
+        </div>
+        <div class="supervisor-live-strip" id="supervisor-live-strip" style="display:none;">
+            <span id="supervisor-live-text">⏳ 正在后台调度...</span>
+            <div style="display:flex; gap:8px;">
+                <button class="console-btn sm" type="button" onclick="toggleSupervisorLogs(true)">查看实时日志</button>
+                <button class="console-btn warn sm" type="button" id="btn-supervisor-stop" onclick="stopActiveSupervisorRun()">⏹ 停止</button>
+            </div>
+        </div>
+        <div class="supervisor-logs-drawer" id="supervisor-logs-drawer" style="display:none;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                <strong style="font-size:12.5px; color:#93c5fd;">📡 后台多智能体实时执行日志（静默运行，不抢鼠标键盘）</strong>
+                <button class="console-btn sm" type="button" onclick="toggleSupervisorLogs(false)">收起日志</button>
+            </div>
+            <pre id="supervisor-logs-pre" class="supervisor-logs-pre">暂无后台派单记录。在上方输入需求，或在 Codex / DeepSeek Harness / Claude / 任意 AI 工具里直接提需求即可启动。</pre>
+        </div>
+    </section>
+
+    <!-- 筛选栏 -->
     <div class="filter-bar" id="filter-bar">
-        <!-- Tag Filter Section -->
         <div class="filter-section" id="tag-filter-section" style="display: none;">
-            <span class="filter-label">Tags:</span>
+            <span class="filter-label">标签筛选：</span>
             <div class="tag-picker" id="tag-picker"></div>
             <div class="tag-filter-mode">
-                <button data-mode="any" class="active" onclick="setTagFilterMode('any')" title="Show cards with ANY selected tag">ANY</button>
-                <button data-mode="all" onclick="setTagFilterMode('all')" title="Show cards with ALL selected tags">ALL</button>
+                <button data-mode="any" class="active" onclick="setTagFilterMode('any')" title="匹配任一选中标签">任一</button>
+                <button data-mode="all" onclick="setTagFilterMode('all')" title="匹配全部选中标签">全部</button>
             </div>
-            <button class="icon-btn-small" onclick="openTagManager()" title="Manage Tags">
+            <button class="icon-btn-small" onclick="openTagManager()" title="管理标签">
                 <i class="material-icons">settings</i>
             </button>
         </div>
-        <!-- Active Relationship/Epic Filters -->
         <div class="filter-section" id="other-filters" style="display: none;">
-            <span class="filter-label">Active:</span>
+            <span class="filter-label">当前筛选：</span>
             <div class="active-filters" id="active-filters"></div>
         </div>
-        <button class="clear-filters-btn" id="clear-all-filters-btn" onclick="clearAllFilters()" style="display: none;">Clear All</button>
+        <button class="clear-filters-btn" id="clear-all-filters-btn" onclick="clearAllFilters()" style="display: none;">清除全部筛选</button>
     </div>
 
     <div class="board-container">
         {% for status in statuses %}
+        {% set bound_role = roles_by_status.get(status) if roles_by_status is defined else None %}
         <div class="column">
             <div class="column-header">
-                <span class="column-title">{{ status }}</span>
+                <span class="column-title">{{ status_names_zh.get(status, status) if status_names_zh is defined else status }}</span>
                 <span class="column-count">{{ items_by_status.get(status, [])|length }}</span>
             </div>
+            {% if bound_role %}
+            <div class="column-role-bar">
+                <span title="当前列负责角色：{{ bound_role.title_zh }}">
+                    🤖 {{ bound_role.title_zh }}{% if bound_role.desktop_app %} · {{ bound_role.desktop_app }}{% endif %}
+                </span>
+                <button class="console-btn warn sm" style="padding:2px 7px; font-size:11px;" type="button"
+                        onclick="triggerManualWakeup('{{ bound_role.id }}', '{{ status }}', '{{ bound_role.window_keyword or bound_role.desktop_app }}')"
+                        title="唤醒该角色窗口并发送‘查收新任务’">
+                    🔔 唤醒
+                </button>
+            </div>
+            {% endif %}
             <div class="column-content" data-status="{{ status }}"
                  ondragover="handleDragOver(event)"
                  ondragleave="handleDragLeave(event)"
@@ -71,6 +173,7 @@
                 {% set rels = relationships.get(item.id, {}) %}
                 {% set active_blockers = rels.get('blocked_by', [])|rejectattr('status', 'in', ['done', 'closed'])|list %}
                 {% set is_blocked = active_blockers|length > 0 %}
+                {% set item_locks = locks_by_item.get(item.id, []) if locks_by_item is defined else [] %}
                 <div class="card {{ item.type }}{% if is_blocked %} blocked{% endif %}"
                      data-item-id="{{ item.id }}"
                      data-item-type="{{ item.type }}"
@@ -89,6 +192,17 @@
                     </div>
                     <div class="card-title">{{ item.title }}</div>
 
+                    {% if item_locks %}
+                    <div class="file-lock-banner" onclick="event.stopPropagation();">
+                        {% for lk in item_locks %}
+                        <div class="file-lock-row">
+                            <span title="锁定角色：{{ lk.role_zh }}（到期：{{ lk.expires_at }}）">🔒 {{ lk.file_path }}</span>
+                            <button type="button" class="unlock-inline-btn" onclick="event.stopPropagation(); forceUnlockByLockId({{ lk.id }})">解锁</button>
+                        </div>
+                        {% endfor %}
+                    </div>
+                    {% endif %}
+
                     {% if item.tags %}
                     <div class="tags-container">
                         {% for tag in item.tags %}
@@ -104,7 +218,7 @@
 
                     {% if item.type == 'epic' and epic_progress.get(item.id) %}
                     {% set prog = epic_progress[item.id] %}
-                    <div class="epic-progress" onclick="event.stopPropagation(); filterByEpic({{ item.id }})" style="cursor: pointer;" title="Click to show children">
+                    <div class="epic-progress" onclick="event.stopPropagation(); filterByEpic({{ item.id }})" style="cursor: pointer;" title="点击筛选子任务">
                         <span class="badge badge-epic">
                             <i class="material-icons">account_tree</i>
                             {{ prog.completed }}/{{ prog.total }}
@@ -119,10 +233,10 @@
                     <div class="badges-container">
                         <span class="badge badge-parent"
                               style="cursor: pointer;"
-                              title="Click to view parent epic"
+                              title="点击查看所属史诗"
                               onclick="event.stopPropagation(); openEditModal({{ item.parent_id }})">
                             <i class="material-icons">subdirectory_arrow_right</i>
-                            Part of: #{{ item.parent_id }}
+                            归属 #{{ item.parent_id }}
                         </span>
                     </div>
                     {% endif %}
@@ -131,44 +245,44 @@
                     <div class="badges-container">
                         {% if rels.get('blocked_by') %}
                         <span class="badge badge-blocked-by clickable-badge"
-                              title="Blocked by: {% for r in rels.blocked_by %}#{{ r.id }} {{ r.title }}{% if not loop.last %}, {% endif %}{% endfor %} (click to filter)"
-                              onclick="event.stopPropagation(); filterByRelationship({{ item.id }}, [{% for r in rels.blocked_by %}{{ r.id }}{% if not loop.last %}, {% endif %}{% endfor %}], 'blocked by')">
-                            <i class="material-icons">block</i> Blocked by {{ rels.blocked_by|length }}
+                              title="被阻塞：{% for r in rels.blocked_by %}#{{ r.id }} {{ r.title }}{% if not loop.last %}, {% endif %}{% endfor %}"
+                              onclick="event.stopPropagation(); filterByRelationship({{ item.id }}, [{% for r in rels.blocked_by %}{{ r.id }}{% if not loop.last %}, {% endif %}{% endfor %}], '被阻塞于')">
+                            <i class="material-icons">block</i> 被阻塞 {{ rels.blocked_by|length }}
                         </span>
                         {% endif %}
                         {% if rels.get('blocks') %}
                         <span class="badge badge-blocks clickable-badge"
-                              title="Blocks: {% for r in rels.blocks %}#{{ r.id }} {{ r.title }}{% if not loop.last %}, {% endif %}{% endfor %} (click to filter)"
-                              onclick="event.stopPropagation(); filterByRelationship({{ item.id }}, [{% for r in rels.blocks %}{{ r.id }}{% if not loop.last %}, {% endif %}{% endfor %}], 'blocks')">
-                            <i class="material-icons">remove_circle_outline</i> Blocks {{ rels.blocks|length }}
+                              title="阻塞了：{% for r in rels.blocks %}#{{ r.id }} {{ r.title }}{% if not loop.last %}, {% endif %}{% endfor %}"
+                              onclick="event.stopPropagation(); filterByRelationship({{ item.id }}, [{% for r in rels.blocks %}{{ r.id }}{% if not loop.last %}, {% endif %}{% endfor %}], '阻塞')">
+                            <i class="material-icons">remove_circle_outline</i> 阻塞 {{ rels.blocks|length }}
                         </span>
                         {% endif %}
                         {% if rels.get('depends_on') %}
                         <span class="badge badge-depends-on clickable-badge"
-                              title="Depends on: {% for r in rels.depends_on %}#{{ r.id }} {{ r.title }}{% if not loop.last %}, {% endif %}{% endfor %} (click to filter)"
-                              onclick="event.stopPropagation(); filterByRelationship({{ item.id }}, [{% for r in rels.depends_on %}{{ r.id }}{% if not loop.last %}, {% endif %}{% endfor %}], 'depends on')">
-                            <i class="material-icons">hourglass_empty</i> Depends {{ rels.depends_on|length }}
+                              title="依赖：{% for r in rels.depends_on %}#{{ r.id }} {{ r.title }}{% if not loop.last %}, {% endif %}{% endfor %}"
+                              onclick="event.stopPropagation(); filterByRelationship({{ item.id }}, [{% for r in rels.depends_on %}{{ r.id }}{% if not loop.last %}, {% endif %}{% endfor %}], '依赖于')">
+                            <i class="material-icons">hourglass_empty</i> 依赖 {{ rels.depends_on|length }}
                         </span>
                         {% endif %}
                         {% if rels.get('dependency_of') %}
                         <span class="badge badge-dependency-of clickable-badge"
-                              title="Dependency of: {% for r in rels.dependency_of %}#{{ r.id }} {{ r.title }}{% if not loop.last %}, {% endif %}{% endfor %} (click to filter)"
-                              onclick="event.stopPropagation(); filterByRelationship({{ item.id }}, [{% for r in rels.dependency_of %}{{ r.id }}{% if not loop.last %}, {% endif %}{% endfor %}], 'dependency of')">
-                            <i class="material-icons">push_pin</i> Dep of {{ rels.dependency_of|length }}
+                              title="被依赖：{% for r in rels.dependency_of %}#{{ r.id }} {{ r.title }}{% if not loop.last %}, {% endif %}{% endfor %}"
+                              onclick="event.stopPropagation(); filterByRelationship({{ item.id }}, [{% for r in rels.dependency_of %}{{ r.id }}{% if not loop.last %}, {% endif %}{% endfor %}], '被依赖于')">
+                            <i class="material-icons">push_pin</i> 被依赖 {{ rels.dependency_of|length }}
                         </span>
                         {% endif %}
                         {% if rels.get('relates_to') %}
                         <span class="badge badge-relates clickable-badge"
-                              title="Related: {% for r in rels.relates_to %}#{{ r.id }} {{ r.title }}{% if not loop.last %}, {% endif %}{% endfor %} (click to filter)"
-                              onclick="event.stopPropagation(); filterByRelationship({{ item.id }}, [{% for r in rels.relates_to %}{{ r.id }}{% if not loop.last %}, {% endif %}{% endfor %}], 'relates to')">
-                            <i class="material-icons">link</i> Relates {{ rels.relates_to|length }}
+                              title="关联：{% for r in rels.relates_to %}#{{ r.id }} {{ r.title }}{% if not loop.last %}, {% endif %}{% endfor %}"
+                              onclick="event.stopPropagation(); filterByRelationship({{ item.id }}, [{% for r in rels.relates_to %}{{ r.id }}{% if not loop.last %}, {% endif %}{% endfor %}], '关联')">
+                            <i class="material-icons">link</i> 关联 {{ rels.relates_to|length }}
                         </span>
                         {% endif %}
                         {% if rels.get('duplicates') %}
                         <span class="badge badge-duplicates clickable-badge"
-                              title="Duplicates: {% for r in rels.duplicates %}#{{ r.id }} {{ r.title }}{% if not loop.last %}, {% endif %}{% endfor %} (click to filter)"
-                              onclick="event.stopPropagation(); filterByRelationship({{ item.id }}, [{% for r in rels.duplicates %}{{ r.id }}{% if not loop.last %}, {% endif %}{% endfor %}], 'duplicates')">
-                            <i class="material-icons">content_copy</i> Dupes {{ rels.duplicates|length }}
+                              title="重复：{% for r in rels.duplicates %}#{{ r.id }} {{ r.title }}{% if not loop.last %}, {% endif %}{% endfor %}"
+                              onclick="event.stopPropagation(); filterByRelationship({{ item.id }}, [{% for r in rels.duplicates %}{{ r.id }}{% if not loop.last %}, {% endif %}{% endfor %}], '重复')">
+                            <i class="material-icons">content_copy</i> 重复 {{ rels.duplicates|length }}
                         </span>
                         {% endif %}
                     </div>
@@ -189,44 +303,60 @@
                             {% elif item.type == 'question' %}
                             <i class="material-icons" style="font-size:14px; margin-right:4px;">help_outline</i>
                             {% endif %}
-                            {{ item.type }}
+                            {{ type_names_zh.get(item.type, item.type) if type_names_zh is defined else item.type }}
                         </span>
-                        <button class="card-action" onclick="event.stopPropagation(); openUpdateModal({{ item.id }})" title="Add update">
-                            <i class="material-icons">add_comment</i>
-                        </button>
+                        <div style="display:flex; gap:4px; align-items:center;">
+                            {% if status in ['backlog', 'todo', 'in_progress', 'review'] %}
+                            <button class="card-action" type="button"
+                                    onclick="event.stopPropagation(); dispatchCardFromWeb({{ item.id }})"
+                                    title="交由总控 AI 在后台静默调动绑定工具一条龙完成此卡片">
+                                <i class="material-icons" style="font-size:16px; color:#60a5fa;">rocket_launch</i>
+                            </button>
+                            {% endif %}
+                            {% if bound_role %}
+                            <button class="card-action" type="button"
+                                    onclick="event.stopPropagation(); triggerManualWakeup('{{ bound_role.id }}', '{{ status }}', '{{ bound_role.window_keyword or bound_role.desktop_app }}', {{ item.id }})"
+                                    title="唤醒「{{ bound_role.title_zh }}」窗口并发送‘查收新任务’">
+                                <i class="material-icons" style="font-size:16px; color:#fcd34d;">notifications_active</i>
+                            </button>
+                            {% endif %}
+                            <button class="card-action" onclick="event.stopPropagation(); openUpdateModal({{ item.id }})" title="添加进展记录">
+                                <i class="material-icons">add_comment</i>
+                            </button>
+                        </div>
                     </div>
                 </div>
                 {% else %}
-                <div class="empty-state">No items</div>
+                <div class="empty-state">暂无任务卡片</div>
                 {% endfor %}
             </div>
         </div>
         {% endfor %}
     </div>
 
-    <!-- FAB Buttons -->
+    <!-- 右下角快捷悬浮按钮 -->
     <div class="fab-container">
-        <button class="fab small" onclick="openSearchModal()" title="Search">
+        <button class="fab small" onclick="openSearchModal()" title="搜索任务与动态">
             <i class="material-icons">search</i>
         </button>
-        <button class="fab small" onclick="openExportModal()" title="Export Data">
+        <button class="fab small" onclick="openExportModal()" title="导出看板数据">
             <i class="material-icons">download</i>
         </button>
-        <button class="fab small" onclick="openNewItemModal()" title="New Item">
+        <button class="fab small" onclick="openNewItemModal()" title="新建任务卡片">
             <i class="material-icons">add_task</i>
         </button>
-        <button class="fab small" onclick="openUpdateModal()" title="New Update">
+        <button class="fab small" onclick="openUpdateModal()" title="New Update" aria-label="发布进展">
             <i class="material-icons">add_comment</i>
         </button>
-        <button class="fab" onclick="openTimelineDrawer()" title="Activity">
+        <button class="fab" onclick="openTimelineDrawer()" title="Activity" aria-label="项目动态时间线">
             <i class="material-icons">timeline</i>
         </button>
     </div>
 
-    <!-- Activity Sidebar -->
+    <!-- 项目动态侧边栏（保留原测试契约 ID 与属性） -->
     <aside class="timeline-drawer" id="timeline-drawer">
         <div class="drawer-header">
-            <span class="drawer-title">Activity</span>
+            <span class="drawer-title">项目动态 · Activity</span>
             <button class="close-btn" onclick="closeTimelineDrawer()">
                 <i class="material-icons">close</i>
             </button>
@@ -234,83 +364,83 @@
         <div class="timeline-toggle-bar">
             <button class="timeline-toggle-btn active" data-view="project" onclick="switchTimelineView('project')">
                 <i class="material-icons">folder</i>
-                Project
+                全部项目
             </button>
             <button class="timeline-toggle-btn" data-view="item" onclick="switchTimelineView('item')" id="timeline-item-btn" disabled>
                 <i class="material-icons">description</i>
-                <span id="timeline-item-label">Item</span>
+                <span id="timeline-item-label">单卡动态</span>
             </button>
         </div>
         <div class="timeline-filter-bar">
             <label class="timeline-filter-checkbox">
                 <input type="checkbox" checked data-filter="status_change" onchange="filterTimelineByType()">
                 <span class="filter-dot status-change"></span>
-                Status
+                状态流转
             </label>
             <label class="timeline-filter-checkbox">
                 <input type="checkbox" checked data-filter="decision" onchange="filterTimelineByType()">
                 <span class="filter-dot decision"></span>
-                Decisions
+                架构决策
             </label>
             <label class="timeline-filter-checkbox">
                 <input type="checkbox" checked data-filter="update" onchange="filterTimelineByType()">
                 <span class="filter-dot update"></span>
-                Updates
+                进展备注
             </label>
             <label class="timeline-filter-checkbox">
                 <input type="checkbox" checked data-filter="commit" onchange="filterTimelineByType()">
                 <span class="filter-dot commit"></span>
-                Commits
+                Git 提交
             </label>
         </div>
         <div class="activity-new-update" id="activity-new-update" style="display: none;">
             <div class="activity-new-update-form">
-                <textarea id="activity-update-content" class="form-textarea" placeholder="Write an update..." rows="3"></textarea>
+                <textarea id="activity-update-content" class="form-textarea" placeholder="填写最新进展说明..." rows="3"></textarea>
                 <div class="activity-update-controls">
-                    <select id="activity-update-items" class="form-input" multiple title="Link to items (optional)">
+                    <select id="activity-update-items" class="form-input" multiple title="关联任务卡片（可选）">
                     </select>
                     <div class="activity-update-actions">
-                        <button class="btn btn-text" onclick="toggleActivityNewUpdate()">Cancel</button>
-                        <button class="btn btn-primary" onclick="createActivityUpdate()">Post</button>
+                        <button class="btn btn-text" onclick="toggleActivityNewUpdate()">取消</button>
+                        <button class="btn btn-primary" onclick="createActivityUpdate()">发布</button>
                     </div>
                 </div>
             </div>
         </div>
         <div class="activity-new-update-toggle">
-            <button class="btn btn-text" onclick="toggleActivityNewUpdate()" title="Write an update">
+            <button class="btn btn-text" onclick="toggleActivityNewUpdate()" title="撰写进展">
                 <i class="material-icons">add_comment</i>
-                New Update
+                发布进展记录
             </button>
         </div>
         <div class="search-input-wrapper">
             <i class="material-icons">search</i>
-            <input type="text" class="search-input" id="activity-search" placeholder="Search activity..." oninput="filterActivityEntries(this.value)">
+            <input type="text" class="search-input" id="activity-search" placeholder="搜索动态内容..." oninput="filterActivityEntries(this.value)">
         </div>
         <div class="drawer-content" id="timeline-content">
             <div class="timeline-loading" id="timeline-loading" style="display: none;">
                 <i class="material-icons spin">sync</i>
-                Loading timeline...
+                正在加载时间线...
             </div>
             <div class="timeline-entries" id="timeline-entries"></div>
             <div class="empty-state" id="timeline-empty" style="display: none;">
-                No activity yet
+                暂无动态记录
             </div>
         </div>
     </aside>
     {% else %}
-    <div class="empty-state" style="margin-top: 50px;">
-        <i class="material-icons" style="font-size: 48px; margin-bottom: 16px; opacity: 0.5;">dashboard</i><br>
-        Select a project to view its board
+    <div class="empty-state" style="margin-top: 48px;">
+        <i class="material-icons" style="font-size: 48px; margin-bottom: 16px; opacity: 0.5;">sports_esports</i><br>
+        请在上方展开 <strong>「Godot 角色控制台」</strong> 选定本地 Godot 4 项目并点击 <strong>「⚡ 一键准备 GodotPrompter」</strong>，或在右上角下拉框选择已有看板项目
     </div>
     {% endif %}
 
-    <!-- Edit Item Modal -->
+    <!-- 编辑任务卡片弹窗 -->
     <div class="modal-overlay" id="edit-modal">
         <div class="modal">
             <div class="modal-header">
-                <span class="modal-title">Edit Item <span id="edit-item-id"></span></span>
+                <span class="modal-title">编辑任务卡片 <span id="edit-item-id"></span></span>
                 <div class="modal-header-actions">
-                    <button class="icon-btn" onclick="openItemTimeline(parseInt(document.getElementById('edit-id').value))" title="View Timeline">
+                    <button class="icon-btn" onclick="openItemTimeline(parseInt(document.getElementById('edit-id').value))" title="查看此卡片时间线">
                         <i class="material-icons">timeline</i>
                     </button>
                     <button class="close-btn" onclick="closeModal('edit-modal')">
@@ -321,66 +451,66 @@
             <div class="modal-body">
                 <input type="hidden" id="edit-id">
                 <div class="form-group">
-                    <label class="form-label">Title</label>
+                    <label class="form-label">标题</label>
                     <input type="text" class="form-input" id="edit-title">
                 </div>
                 <div class="form-group">
-                    <label class="form-label">Description</label>
+                    <label class="form-label">需求与说明</label>
                     <textarea class="form-textarea" id="edit-description"></textarea>
                 </div>
                 <div class="form-group">
-                    <label class="form-label">Priority</label>
+                    <label class="form-label">优先级</label>
                     <select class="form-select" id="edit-priority">
-                        <option value="1">P1 - Critical</option>
-                        <option value="2">P2 - High</option>
-                        <option value="3">P3 - Medium</option>
-                        <option value="4">P4 - Low</option>
-                        <option value="5">P5 - Minimal</option>
+                        <option value="1">P1 - 紧急核心</option>
+                        <option value="2">P2 - 高优</option>
+                        <option value="3">P3 - 普通</option>
+                        <option value="4">P4 - 低优</option>
+                        <option value="5">P5 - 备忘</option>
                     </select>
                 </div>
                 <div class="form-group">
-                    <label class="form-label">Complexity</label>
+                    <label class="form-label">复杂度</label>
                     <select class="form-select" id="edit-complexity">
-                        <option value="">Not Set</option>
-                        <option value="1">C1 - Trivial</option>
-                        <option value="2">C2 - Simple</option>
-                        <option value="3">C3 - Moderate</option>
-                        <option value="4">C4 - Complex</option>
-                        <option value="5">C5 - Very Complex</option>
+                        <option value="">未设置</option>
+                        <option value="1">C1 - 极简</option>
+                        <option value="2">C2 - 简单</option>
+                        <option value="3">C3 - 中等</option>
+                        <option value="4">C4 - 复杂</option>
+                        <option value="5">C5 - 极高复杂</option>
                     </select>
                 </div>
                 <div class="form-group">
-                    <label class="form-label">Status</label>
+                    <label class="form-label">当前状态列</label>
                     <select class="form-select" id="edit-status">
-                        <option value="backlog">Backlog</option>
-                        <option value="todo">Todo</option>
-                        <option value="in_progress">In Progress</option>
-                        <option value="review">Review</option>
-                        <option value="done">Done</option>
-                        <option value="closed">Closed</option>
+                        <option value="backlog">待规划池 (backlog)</option>
+                        <option value="todo">待设计 / 待办 (todo)</option>
+                        <option value="in_progress">开发中 (in_progress)</option>
+                        <option value="review">待审查 (review)</option>
+                        <option value="done">已完成 (done)</option>
+                        <option value="closed">已归档 (closed)</option>
                     </select>
                 </div>
                 <div class="form-group">
-                    <label class="form-label">Type</label>
+                    <label class="form-label">卡片类型</label>
                     <input type="text" class="form-input" id="edit-type" disabled style="opacity: 0.6;">
                 </div>
                 <div class="form-group">
-                    <label class="form-label">Parent Epic</label>
+                    <label class="form-label">所属史诗 (Epic)</label>
                     <select class="form-select" id="edit-parent">
-                        <option value="">No parent</option>
+                        <option value="">无父级史诗</option>
                     </select>
                 </div>
                 <div class="form-group" id="edit-children-section" style="display: none;">
                     <label class="form-label">
                         <i class="material-icons" style="font-size:14px; vertical-align:middle;">account_tree</i>
-                        Child Items
+                        子任务列表
                     </label>
                     <div id="edit-children-list" class="children-list"></div>
                 </div>
                 <div class="form-group">
-                    <label class="form-label">Tags</label>
+                    <label class="form-label">标签</label>
                     <div class="tag-input-wrapper">
-                        <input type="text" class="tag-input" id="edit-tags-input" placeholder="Add tags (press Enter)...">
+                        <input type="text" class="tag-input" id="edit-tags-input" placeholder="输入标签按回车添加...">
                         <div class="tag-suggestions" id="edit-tags-suggestions"></div>
                     </div>
                     <div class="tags-container" id="edit-current-tags" style="margin-top: 8px;"></div>
@@ -388,13 +518,13 @@
                 <div class="form-group">
                     <label class="form-label">
                         <i class="material-icons" style="font-size:14px; vertical-align:middle;">attach_file</i>
-                        Linked Files
+                        关联文件（关联 .tscn / .tres / .uid 将自动加防冲突锁）
                     </label>
                     <div class="linked-files-list" id="edit-linked-files"></div>
                     <div class="file-link-form">
-                        <input type="text" class="form-input file-path-input" id="add-file-path" placeholder="File path (e.g., src/main.py)">
-                        <input type="number" class="form-input line-input" id="add-file-start" placeholder="Start line">
-                        <input type="number" class="form-input line-input" id="add-file-end" placeholder="End line">
+                        <input type="text" class="form-input file-path-input" id="add-file-path" placeholder="文件路径（如 scenes/main.tscn）">
+                        <input type="number" class="form-input line-input" id="add-file-start" placeholder="起始行">
+                        <input type="number" class="form-input line-input" id="add-file-end" placeholder="结束行">
                         <button class="btn btn-secondary btn-sm" onclick="addFileLink()">
                             <i class="material-icons" style="font-size: 16px;">add</i>
                         </button>
@@ -403,252 +533,250 @@
                 <div class="form-group">
                     <label class="form-label">
                         <i class="material-icons" style="font-size:14px; vertical-align:middle;">history</i>
-                        Decision History
+                        技术与架构决策记录
                     </label>
                     <div class="decisions-list" id="edit-decisions-list"></div>
                     <div class="decision-form">
-                        <input type="text" class="form-input" id="add-decision-choice" placeholder="What was decided (required)" maxlength="200">
-                        <input type="text" class="form-input" id="add-decision-rejected" placeholder="Rejected alternatives (optional)" maxlength="500">
-                        <input type="text" class="form-input" id="add-decision-rationale" placeholder="Rationale (optional)" maxlength="200">
+                        <input type="text" class="form-input" id="add-decision-choice" placeholder="最终决策方案（必填）" maxlength="200">
+                        <input type="text" class="form-input" id="add-decision-rejected" placeholder="排除的备选方案（选填）" maxlength="500">
+                        <input type="text" class="form-input" id="add-decision-rationale" placeholder="决策依据与理由（选填）" maxlength="200">
                         <button class="btn btn-secondary btn-sm" onclick="addDecision()">
                             <i class="material-icons" style="font-size: 16px;">add</i>
-                            Add Decision
+                            记录决策
                         </button>
                     </div>
                 </div>
             </div>
             <div class="modal-footer">
-                <button class="btn btn-danger" onclick="confirmDeleteItem()" style="margin-right: auto;">Delete</button>
-                <button class="btn btn-secondary" onclick="closeModal('edit-modal')">Cancel</button>
-                <button class="btn btn-primary" onclick="saveItem()">Save</button>
+                <button class="btn btn-danger" onclick="confirmDeleteItem()" style="margin-right: auto;">删除卡片</button>
+                <button class="btn btn-secondary" onclick="closeModal('edit-modal')">取消</button>
+                <button class="btn btn-primary" onclick="saveItem()">保存修改</button>
             </div>
         </div>
     </div>
 
-    <!-- Create Update Modal -->
+    <!-- 发布进展记录弹窗 -->
     <div class="modal-overlay" id="update-modal">
         <div class="modal">
             <div class="modal-header">
-                <span class="modal-title">New Update</span>
+                <span class="modal-title">发布进展记录</span>
                 <button class="close-btn" onclick="closeModal('update-modal')">
                     <i class="material-icons">close</i>
                 </button>
             </div>
             <div class="modal-body">
                 <div class="form-group">
-                    <label class="form-label">Content</label>
-                    <textarea class="form-textarea" id="update-content" placeholder="What's the update?"></textarea>
+                    <label class="form-label">进展内容</label>
+                    <textarea class="form-textarea" id="update-content" placeholder="记录本次架构设计、代码实现或审查结论..."></textarea>
                 </div>
                 <div class="form-group">
-                    <label class="form-label">Link to Items (optional)</label>
+                    <label class="form-label">关联任务卡片（选填）</label>
                     <select class="form-select" id="update-items" multiple style="min-height: 100px;">
                     </select>
-                    <small style="color: var(--text-disabled); font-size: 11px;">Ctrl+click to select multiple</small>
+                    <small style="color: var(--text-disabled); font-size: 11px;">按住 Ctrl 点击可多选</small>
                 </div>
             </div>
             <div class="modal-footer">
-                <button class="btn btn-secondary" onclick="closeModal('update-modal')">Cancel</button>
-                <button class="btn btn-primary" onclick="createUpdate()">Create Update</button>
+                <button class="btn btn-secondary" onclick="closeModal('update-modal')">取消</button>
+                <button class="btn btn-primary" onclick="createUpdate()">发布进展</button>
             </div>
         </div>
     </div>
 
-    <!-- New Item Modal -->
+    <!-- 新建任务卡片弹窗 -->
     <div class="modal-overlay" id="newitem-modal">
         <div class="modal">
             <div class="modal-header">
-                <span class="modal-title">New Item</span>
+                <span class="modal-title">新建 Godot 任务卡片</span>
                 <button class="close-btn" onclick="closeModal('newitem-modal')">
                     <i class="material-icons">close</i>
                 </button>
             </div>
             <div class="modal-body">
                 <div class="form-group">
-                    <label class="form-label">Type</label>
+                    <label class="form-label">卡片类型</label>
                     <select class="form-select" id="newitem-type">
-                        <option value="issue">Issue</option>
-                        <option value="feature">Feature</option>
-                        <option value="epic">Epic</option>
-                        <option value="todo">Todo</option>
-                        <option value="diary">Diary</option>
-                        <option value="question">Question</option>
+                        <option value="feature" selected>功能特性 (feature - 完整经过设计/开发/审查流转)</option>
+                        <option value="issue">问题修复 (issue - 完整经过设计/开发/审查流转)</option>
+                        <option value="epic">大型史诗 (epic)</option>
+                        <option value="todo">简单待办 (todo)</option>
+                        <option value="diary">开发日志 (diary)</option>
+                        <option value="question">待决疑问 (question)</option>
                     </select>
                 </div>
                 <div class="form-group">
-                    <label class="form-label">Title</label>
-                    <input type="text" class="form-input" id="newitem-title" placeholder="Enter title...">
+                    <label class="form-label">任务标题</label>
+                    <input type="text" class="form-input" id="newitem-title" placeholder="例如：新增换乘站客流拥堵预警提示 UI 与信号联动...">
                 </div>
                 <div class="form-group">
-                    <label class="form-label">Parent Epic (optional)</label>
+                    <label class="form-label">所属史诗（选填）</label>
                     <select class="form-select" id="newitem-parent">
-                        <option value="">No parent</option>
+                        <option value="">无父级史诗</option>
                     </select>
                 </div>
                 <div class="form-group">
-                    <label class="form-label">Description</label>
-                    <textarea class="form-textarea" id="newitem-description" placeholder="Optional description..."></textarea>
+                    <label class="form-label">详细需求描述</label>
+                    <textarea class="form-textarea" id="newitem-description" placeholder="填写具体功能需求、涉及的场景或验收标准..."></textarea>
                 </div>
                 <div class="form-group">
-                    <label class="form-label">Priority</label>
+                    <label class="form-label">优先级</label>
                     <select class="form-select" id="newitem-priority">
-                        <option value="1">P1 - Critical</option>
-                        <option value="2">P2 - High</option>
-                        <option value="3" selected>P3 - Medium</option>
-                        <option value="4">P4 - Low</option>
-                        <option value="5">P5 - Minimal</option>
+                        <option value="1">P1 - 紧急核心</option>
+                        <option value="2">P2 - 高优</option>
+                        <option value="3" selected>P3 - 普通</option>
+                        <option value="4">P4 - 低优</option>
+                        <option value="5">P5 - 备忘</option>
                     </select>
                 </div>
                 <div class="form-group">
-                    <label class="form-label">Complexity (Optional)</label>
+                    <label class="form-label">预估复杂度（选填）</label>
                     <select class="form-select" id="newitem-complexity">
-                        <option value="" selected>Not Set</option>
-                        <option value="1">C1 - Trivial</option>
-                        <option value="2">C2 - Simple</option>
-                        <option value="3">C3 - Moderate</option>
-                        <option value="4">C4 - Complex</option>
-                        <option value="5">C5 - Very Complex</option>
+                        <option value="" selected>未设置</option>
+                        <option value="1">C1 - 极简</option>
+                        <option value="2">C2 - 简单</option>
+                        <option value="3">C3 - 中等</option>
+                        <option value="4">C4 - 复杂</option>
+                        <option value="5">C5 - 极高复杂</option>
                     </select>
                 </div>
             </div>
             <div class="modal-footer">
-                <button class="btn btn-secondary" onclick="closeModal('newitem-modal')">Cancel</button>
-                <button class="btn btn-primary" onclick="createItem()">Create</button>
+                <button class="btn btn-secondary" onclick="closeModal('newitem-modal')">取消</button>
+                <button class="btn btn-primary" onclick="createItem()">创建卡片</button>
             </div>
         </div>
     </div>
 
-    <!-- Delete Confirmation Modal -->
+    <!-- 删除项目确认弹窗 -->
     <div class="modal-overlay" id="delete-modal">
         <div class="modal">
             <div class="modal-header">
-                <span class="modal-title">Delete Project</span>
+                <span class="modal-title">删除看板项目</span>
                 <button class="close-btn" onclick="closeModal('delete-modal')">
                     <i class="material-icons">close</i>
                 </button>
             </div>
             <div class="modal-body">
-                <p style="margin-bottom: var(--spacing-md);">Are you sure you want to delete project <strong id="delete-project-name"></strong>?</p>
-                <p style="color: var(--md-sys-color-error);">This will permanently delete all items and updates. This action cannot be undone.</p>
+                <p style="margin-bottom: var(--spacing-md);">确定要从看板移除项目 <strong id="delete-project-name"></strong> 吗？</p>
+                <p style="color: var(--md-sys-color-error);">注意：这仅删除看板数据库中的卡片与记录，不会删除您硬盘上的 Godot 源码文件。</p>
                 <input type="hidden" id="delete-project-id">
             </div>
             <div class="modal-footer">
-                <button class="btn btn-secondary" onclick="closeModal('delete-modal')">Cancel</button>
-                <button class="btn btn-danger" onclick="deleteProject()">Delete</button>
+                <button class="btn btn-secondary" onclick="closeModal('delete-modal')">取消</button>
+                <button class="btn btn-danger" onclick="deleteProject()">确认删除</button>
             </div>
         </div>
     </div>
 
-    <!-- Export Modal -->
+    <!-- 导出数据弹窗 -->
     <div class="modal-overlay" id="export-modal">
         <div class="modal">
             <div class="modal-header">
-                <span class="modal-title">Export Project Data</span>
+                <span class="modal-title">导出项目看板数据</span>
                 <button class="close-btn" onclick="closeModal('export-modal')">
                     <i class="material-icons">close</i>
                 </button>
             </div>
             <div class="modal-body">
                 <div class="form-group">
-                    <label class="form-label">Format</label>
+                    <label class="form-label">导出格式</label>
                     <select class="form-select" id="export-format">
+                        <option value="markdown">Markdown 报告</option>
                         <option value="json">JSON</option>
                         <option value="yaml">YAML</option>
-                        <option value="markdown">Markdown</option>
                     </select>
                 </div>
                 <div class="form-group">
-                    <label class="form-label">Filter by Type (optional)</label>
+                    <label class="form-label">按类型筛选（选填）</label>
                     <select class="form-select" id="export-type">
-                        <option value="">All Types</option>
-                        <option value="epic">Epic</option>
-                        <option value="feature">Feature</option>
-                        <option value="issue">Issue</option>
-                        <option value="todo">Todo</option>
-                        <option value="diary">Diary</option>
-                        <option value="question">Question</option>
+                        <option value="">全部类型</option>
+                        <option value="epic">大型史诗 (epic)</option>
+                        <option value="feature">功能特性 (feature)</option>
+                        <option value="issue">问题修复 (issue)</option>
+                        <option value="todo">待办事项 (todo)</option>
+                        <option value="diary">开发日志 (diary)</option>
+                        <option value="question">待决疑问 (question)</option>
                     </select>
                 </div>
                 <div class="form-group">
-                    <label class="form-label">Filter by Status (optional)</label>
+                    <label class="form-label">按状态筛选（选填）</label>
                     <select class="form-select" id="export-status">
-                        <option value="">All Statuses</option>
-                        <option value="backlog">Backlog</option>
-                        <option value="todo">Todo</option>
-                        <option value="in_progress">In Progress</option>
-                        <option value="review">Review</option>
-                        <option value="done">Done</option>
-                        <option value="closed">Closed</option>
+                        <option value="">全部状态</option>
+                        <option value="backlog">待规划池</option>
+                        <option value="todo">待设计 / 待办</option>
+                        <option value="in_progress">开发中</option>
+                        <option value="review">待审查</option>
+                        <option value="done">已完成</option>
+                        <option value="closed">已归档</option>
                     </select>
                 </div>
                 <div class="form-group">
-                    <label class="form-label">Include Options</label>
+                    <label class="form-label">附加导出内容</label>
                     <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 8px;">
                         <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
                             <input type="checkbox" id="export-tags" checked>
-                            <span>Tags</span>
+                            <span>包含标签</span>
                         </label>
                         <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
                             <input type="checkbox" id="export-relationships">
-                            <span>Relationships</span>
+                            <span>包含依赖与阻塞关系</span>
                         </label>
                         <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
                             <input type="checkbox" id="export-metrics">
-                            <span>Metrics (lead time, cycle time)</span>
+                            <span>包含耗时指标统计</span>
                         </label>
                         <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
-                            <input type="checkbox" id="export-updates">
-                            <span>Project Updates</span>
+                            <input type="checkbox" id="export-updates" checked>
+                            <span>包含各角色进展记录</span>
                         </label>
                         <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
                             <input type="checkbox" id="export-epic-progress">
-                            <span>Epic Progress</span>
+                            <span>包含史诗完成度</span>
                         </label>
                         <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
-                            <input type="checkbox" id="export-detailed">
-                            <span>Detailed view (Markdown only)</span>
+                            <input type="checkbox" id="export-detailed" checked>
+                            <span>展开详细视图（仅 Markdown）</span>
                         </label>
                     </div>
                 </div>
                 <div class="form-group">
-                    <label class="form-label">Max Items</label>
+                    <label class="form-label">最大导出条数</label>
                     <input type="number" class="form-input" id="export-limit" value="500" min="1" max="10000">
                 </div>
             </div>
             <div class="modal-footer">
-                <button class="btn btn-secondary" onclick="closeModal('export-modal')">Cancel</button>
+                <button class="btn btn-secondary" onclick="closeModal('export-modal')">取消</button>
                 <button class="btn btn-primary" onclick="doExport()">
                     <i class="material-icons" style="font-size: 18px; margin-right: 4px;">download</i>
-                    Export
+                    立即导出
                 </button>
             </div>
         </div>
     </div>
 
-    <!-- Tag Manager Modal -->
+    <!-- 标签管理弹窗 -->
     <div class="modal-overlay" id="tag-manager-modal">
         <div class="modal" style="max-width: 500px;">
             <div class="modal-header">
-                <span class="modal-title">Manage Tags</span>
+                <span class="modal-title">管理项目标签</span>
                 <button class="close-btn" onclick="closeModal('tag-manager-modal')">
                     <i class="material-icons">close</i>
                 </button>
             </div>
             <div class="modal-body">
-                <div class="tag-manager-list" id="tag-manager-list">
-                    <!-- Tags will be populated here -->
-                </div>
+                <div class="tag-manager-list" id="tag-manager-list"></div>
                 <div class="tag-manager-empty" id="tag-manager-empty" style="display: none;">
-                    No tags in this project yet.
+                    当前项目暂无标签
                 </div>
             </div>
         </div>
     </div>
 
-    <!-- Search Modal -->
+    <!-- 搜索弹窗 -->
     <div class="modal-overlay" id="search-modal">
         <div class="modal" style="max-width: 600px;">
             <div class="modal-header">
-                <span class="modal-title">Search</span>
+                <span class="modal-title">全局搜索</span>
                 <button class="close-btn" onclick="closeModal('search-modal')">
                     <i class="material-icons">close</i>
                 </button>
@@ -657,7 +785,7 @@
                 <div class="form-group">
                     <div class="search-input-wrapper" style="padding: 0; border: none;">
                         <i class="material-icons" style="left: 12px;">search</i>
-                        <input type="text" class="search-input" id="search-query" placeholder="Search items and updates..." onkeydown="if(event.key==='Enter')doSearch()">
+                        <input type="text" class="search-input" id="search-query" placeholder="输入关键词按回车搜索卡片与进展..." onkeydown="if(event.key==='Enter')doSearch()">
                     </div>
                 </div>
                 <div class="form-group" style="display: flex; align-items: center; gap: 8px; margin-top: 8px;">
@@ -667,7 +795,7 @@
                     </label>
                     <label for="semantic-search-toggle" style="cursor: pointer; font-size: 14px; color: var(--text-secondary);">
                         <i class="material-icons" style="font-size: 16px; vertical-align: middle; margin-right: 4px;">psychology</i>
-                        Semantic search (AI-powered)
+                        启用 AI 语义向量搜索
                     </label>
                 </div>
                 <div id="search-results"></div>
@@ -675,15 +803,101 @@
         </div>
     </div>
 
-    <!-- Toast Container -->
+    <!-- 新增：接入任意 AI 总控 & MCP 配置弹窗 -->
+    <div class="modal-overlay" id="mcp-config-modal">
+        <div class="modal" style="max-width: 700px;">
+            <div class="modal-header">
+                <span class="modal-title">接入任意 AI 工具当总控 / 复制 MCP 配置</span>
+                <button class="close-btn" onclick="closeModal('mcp-config-modal')">
+                    <i class="material-icons">close</i>
+                </button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; gap:8px; flex-wrap:wrap;">
+                        <label class="form-label" style="margin:0; color:#93c5fd;">👑 方式一：免配 MCP 命令行直连（通杀 DeepSeek Harness / Codex / OpenCode / 任意 AI 工具）</label>
+                        <div style="display:flex; gap:6px;">
+                            <button class="console-btn primary sm" type="button" onclick="copyUniversalSupervisorPrompt()">复制「任意 AI 总控接管提示词」</button>
+                            <button class="console-btn sm" type="button" onclick="copyTextToClipboard(document.getElementById('mcp-cli-snippet').textContent, '已复制 kanban-supervisor 命令行示例！')">复制命令</button>
+                        </div>
+                    </div>
+                    <pre class="code-snippet-box" id="mcp-cli-snippet"></pre>
+                </div>
+                <div class="form-group" style="margin-top:14px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                        <label class="form-label" style="margin:0;">方式二：通用 JSON MCP 配置（适用于 Claude / Cursor / Antigravity / Windsurf 等）</label>
+                        <button class="console-btn sm" type="button" onclick="copyTextToClipboard(document.getElementById('mcp-json-snippet').textContent, '已复制 JSON 格式 MCP 配置！')">复制 JSON</button>
+                    </div>
+                    <pre class="code-snippet-box" id="mcp-json-snippet"></pre>
+                </div>
+                <div class="form-group" style="margin-top:14px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                        <label class="form-label" style="margin:0;">方式三：TOML MCP 配置（适用于 OpenAI Codex `~/.codex/config.toml`）</label>
+                        <button class="console-btn sm" type="button" onclick="copyTextToClipboard(document.getElementById('mcp-toml-snippet').textContent, '已复制 TOML 格式 MCP 配置！')">复制 TOML</button>
+                    </div>
+                    <pre class="code-snippet-box" id="mcp-toml-snippet"></pre>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('mcp-config-modal')">关闭</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 新增：场景文件防冲突锁监控与强制解锁弹窗 -->
+    <div class="modal-overlay" id="locks-manager-modal">
+        <div class="modal" style="max-width: 620px;">
+            <div class="modal-header">
+                <span class="modal-title">`.tscn` / `.tres` 场景文件锁监控台</span>
+                <button class="close-btn" onclick="closeModal('locks-manager-modal')">
+                    <i class="material-icons">close</i>
+                </button>
+            </div>
+            <div class="modal-body">
+                <p style="font-size:12.5px; color:rgba(255,255,255,0.65); margin-bottom:10px;">
+                    任意角色通过 MCP 调用 `lock_files` 或关联 `.tscn` / `.tres` / `.uid` 文件后将自动加锁（默认 30 分钟超时自动释放），防止多个桌面端软件同时改坏场景树。您也可以在此一键强制解锁：
+                </p>
+                <div id="locks-manager-list"></div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('locks-manager-modal')">关闭</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 新增：本地 Godot 4 项目目录浏览弹窗 -->
+    <div class="modal-overlay" id="godot-dir-modal">
+        <div class="modal" style="max-width: 580px;">
+            <div class="modal-header">
+                <span class="modal-title">选择本地 Godot 4 项目目录</span>
+                <button class="close-btn" onclick="closeModal('godot-dir-modal')">
+                    <i class="material-icons">close</i>
+                </button>
+            </div>
+            <div class="modal-body">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:8px;">
+                    <span id="godot-dir-current" style="font-size:12.5px; color:#93c5fd; word-break:break-all;"></span>
+                    <button class="console-btn sm" type="button" onclick="if(godotConsoleState.browsingParent !== null) browseGodotDir(godotConsoleState.browsingParent)">⬆️ 上一级</button>
+                </div>
+                <div id="godot-dir-list" style="max-height:300px; overflow-y:auto;"></div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('godot-dir-modal')">取消</button>
+                <button class="btn btn-primary" onclick="confirmGodotDirSelection()">选定此目录</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast 提示容器 -->
     <div class="toast-container" id="toast-container"></div>
 
     <script>
         const PROJECT_ID = '{{ current_project }}';
-        const PROJECT_DIR = '{{ current_project_dir }}';
+        const PROJECT_DIR = {{ current_project_dir|tojson }};
     </script>
     <script src="{{ url_for('static', filename='app.js') }}"></script>
     <script src="{{ url_for('static', filename='dragdrop.js') }}"></script>
     <script src="{{ url_for('static', filename='timeline.js') }}"></script>
+    <script src="{{ url_for('static', filename='godot_console.js') }}"></script>
 </body>
 </html>

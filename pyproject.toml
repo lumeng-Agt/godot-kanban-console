@@ -52,13 +52,14 @@ kanban-mcp = "kanban_mcp.core:main"
 kanban-web = "kanban_mcp.web:main"
 kanban-cli = "kanban_mcp.cli:main"
 kanban-setup = "kanban_mcp.setup:main"
+kanban-supervisor = "kanban_mcp.supervisor_cli:main"
 kanban-hook-session-start = "kanban_mcp.hooks.session_start:main"
 kanban-hook-stop = "kanban_mcp.hooks.stop:main"
 
 [project.urls]
-Homepage = "https://github.com/multidimensionalcats/kanban-mcp"
-Repository = "https://github.com/multidimensionalcats/kanban-mcp"
-Issues = "https://github.com/multidimensionalcats/kanban-mcp/issues"
+Homepage = "https://github.com/lumeng-Agt/godot-kanban-console"
+Repository = "https://github.com/lumeng-Agt/godot-kanban-console"
+Issues = "https://github.com/lumeng-Agt/godot-kanban-console/issues"
 
 [tool.setuptools.packages.find]
 include = ["kanban_mcp*"]

@@ -34,6 +34,7 @@ class TestThreadSafeDbCursor(unittest.TestCase):
             c.execute("INSERT INTO t VALUES (2, 'bob')")
 
     def tearDown(self):
+        self.backend.close()
         os.unlink(self._tmpfile.name)
 
     def test_dict_cursor_without_row_factory(self):

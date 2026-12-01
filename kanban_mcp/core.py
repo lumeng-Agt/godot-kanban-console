@@ -554,12 +554,19 @@ class KanbanDB:
         # Auto-advance parent epics if this item is now complete
         if next_status['status_name'] in ('done', 'closed'):
             self._auto_advance_ancestors(item_id)
+            self._release_item_locks_quiet(item_id)
 
-        return {
+        result = {
             "success": True,
             "previous_status": item['status_name'],
             "new_status": next_status['status_name']
         }
+        wakeup_info = self._notify_status_transition(
+            item_id, item.get('title', ''),
+            item['status_name'], next_status['status_name'])
+        if wakeup_info is not None:
+            result["wakeup"] = wakeup_info
+        return result
 
     def revert_status(self, item_id: int) -> Dict:
         """Move item to previous status in workflow.
@@ -667,12 +674,19 @@ class KanbanDB:
         # Auto-advance parent epics if this item is now complete
         if status_name in ('done', 'closed'):
             self._auto_advance_ancestors(item_id)
+            self._release_item_locks_quiet(item_id)
 
-        return {
+        result = {
             "success": True,
             "previous_status": item['status_name'],
             "new_status": status_name
         }
+        wakeup_info = self._notify_status_transition(
+            item_id, item.get('title', ''),
+            item['status_name'], status_name)
+        if wakeup_info is not None:
+            result["wakeup"] = wakeup_info
+        return result
 
     def close_item(self, item_id: int) -> Dict:
         """Mark item as done/closed."""
@@ -715,6 +729,7 @@ class KanbanDB:
 
         # Auto-advance parent epics if this item is now complete
         self._auto_advance_ancestors(item_id)
+        self._release_item_locks_quiet(item_id)
 
         return {
             "success": True,
@@ -1500,9 +1515,10 @@ class KanbanDB:
         with self._db_cursor(dictionary=True, commit=True) as cursor:
             # Verify item exists
             cursor.execute(
-                self._sql("SELECT id FROM items WHERE id = %s"),
+                self._sql("SELECT id, project_id, status_id FROM items WHERE id = %s"),
                 (item_id,))
-            if not cursor.fetchone():
+            item_row = cursor.fetchone()
+            if not item_row:
                 raise ValueError(f"Item {item_id} not found")
 
             # Check for duplicate link
@@ -1522,6 +1538,32 @@ class KanbanDB:
                     'error': 'Link already exists for '
                     'this file and line range'}
 
+        # Godot scene/resource anti-conflict check when linking .tscn / .tres / .uid
+        lower_fp = (file_path or "").strip().lower()
+        is_godot_asset = lower_fp.endswith(('.tscn', '.tres', '.uid'))
+        if is_godot_asset:
+            item_full = self.get_item(item_id)
+            if item_full and item_full.get('status_name') not in ('done', 'closed'):
+                try:
+                    from kanban_mcp.godot_console import get_role_for_status
+                    matched_role = get_role_for_status(item_full['status_name'])
+                    inferred_role = (
+                        matched_role['id'] if matched_role
+                        else f"card-{item_id}"
+                    )
+                except Exception:
+                    inferred_role = f"card-{item_id}"
+                lock_res = self.lock_files(
+                    project_id=item_full['project_id'],
+                    file_paths=[file_path],
+                    role_id=inferred_role,
+                    item_id=item_id,
+                    _skip_auto_link=True,
+                )
+                if not lock_res.get('success'):
+                    return lock_res
+
+        with self._db_cursor(dictionary=True, commit=True) as cursor:
             # Insert new link
             cursor.execute(self._sql("""
                 INSERT INTO item_files
@@ -1560,9 +1602,439 @@ class KanbanDB:
                 line_start, line_start,
                 line_end, line_end))
 
-            if cursor.rowcount > 0:
-                return {'success': True}
-            return {'success': False, 'error': 'Link not found'}
+            removed = cursor.rowcount > 0
+
+        if removed:
+            item_full = self.get_item(item_id)
+            if item_full:
+                try:
+                    self.unlock_files(
+                        project_id=item_full['project_id'],
+                        file_paths=[file_path],
+                        item_id=item_id,
+                        force=True,
+                    )
+                except Exception:
+                    pass
+            return {'success': True}
+        return {'success': False, 'error': 'Link not found'}
+
+    # --- Godot Scene/Resource File Lock & Wakeup Helpers ---
+
+    def _ensure_file_locks_table(self) -> None:
+        """Idempotently ensure file_locks table exists even on unmigrated/memory DBs."""
+        if getattr(self, '_file_locks_table_ready', False):
+            return
+        try:
+            with self._db_cursor(commit=True) as cursor:
+                if self._backend.backend_type == 'sqlite':
+                    cursor.execute("""
+                        CREATE TABLE IF NOT EXISTS file_locks (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            project_id TEXT NOT NULL,
+                            file_path TEXT NOT NULL,
+                            item_id INTEGER DEFAULT NULL,
+                            role_id TEXT NOT NULL,
+                            locked_at TEXT NOT NULL,
+                            expires_at TEXT NOT NULL,
+                            expires_at_ts REAL NOT NULL,
+                            UNIQUE (project_id, file_path),
+                            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+                            FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE CASCADE
+                        )
+                    """)
+                else:
+                    cursor.execute("""
+                        CREATE TABLE IF NOT EXISTS file_locks (
+                            id INT AUTO_INCREMENT PRIMARY KEY,
+                            project_id VARCHAR(64) NOT NULL,
+                            file_path VARCHAR(512) NOT NULL,
+                            item_id INT DEFAULT NULL,
+                            role_id VARCHAR(128) NOT NULL,
+                            locked_at VARCHAR(64) NOT NULL,
+                            expires_at VARCHAR(64) NOT NULL,
+                            expires_at_ts DOUBLE NOT NULL,
+                            UNIQUE KEY uq_project_file_lock (project_id, file_path),
+                            CONSTRAINT fk_file_locks_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+                            CONSTRAINT fk_file_locks_item FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE CASCADE
+                        )
+                    """)
+            self._file_locks_table_ready = True
+        except Exception as exc:
+            logger.debug("file_locks table check skipped: %s", exc)
+
+    def _normalize_lock_path(self, file_path: str, project_id: str = None) -> str:
+        """Normalize Godot `res://`, backslashes, and absolute project prefixes into a canonical path."""
+        raw = (file_path or "").strip().replace("\\", "/")
+        if raw.startswith("res://"):
+            raw = raw[len("res://"):]
+        while raw.startswith("./"):
+            raw = raw[2:]
+        if project_id:
+            proj = self.get_project_by_id(project_id)
+            if proj and proj.get("directory_path"):
+                pdir = proj["directory_path"].replace("\\", "/").rstrip("/") + "/"
+                if raw.lower().startswith(pdir.lower()):
+                    raw = raw[len(pdir):]
+        return raw.strip("/")
+
+    def _purge_expired_locks(self, project_id: str = None) -> int:
+        """Delete expired file locks (`expires_at_ts <= now`)."""
+        import time
+        self._ensure_file_locks_table()
+        now_ts = time.time()
+        with self._db_cursor(commit=True) as cursor:
+            if project_id:
+                cursor.execute(
+                    self._sql(
+                        "DELETE FROM file_locks"
+                        " WHERE project_id = %s AND expires_at_ts <= %s"),
+                    (project_id, now_ts),
+                )
+            else:
+                cursor.execute(
+                    self._sql("DELETE FROM file_locks WHERE expires_at_ts <= %s"),
+                    (now_ts,),
+                )
+            return cursor.rowcount
+
+    def lock_files(
+        self,
+        project_id: str,
+        file_paths: List[str],
+        role_id: str,
+        item_id: int = None,
+        timeout_minutes: int = 30,
+        _skip_auto_link: bool = False,
+    ) -> Dict[str, Any]:
+        """Acquire or renew exclusive advisory locks on files (e.g. .tscn / .tres / .uid)."""
+        import time
+        from datetime import timedelta
+
+        if isinstance(file_paths, str):
+            file_paths = [p.strip() for p in file_paths.split(",") if p.strip()]
+        normalized_paths = []
+        for fp in (file_paths or []):
+            norm = self._normalize_lock_path(fp, project_id=project_id)
+            if norm and norm not in normalized_paths:
+                normalized_paths.append(norm)
+
+        if not normalized_paths:
+            return {"success": False, "error": "file_paths 不能为空"}
+
+        clean_role = (role_id or "").strip() or "unknown-role"
+        clean_item_id = int(item_id) if item_id else None
+        if clean_item_id is not None:
+            item = self.get_item(clean_item_id)
+            if not item:
+                return {"success": False, "error": f"任务卡片 #{clean_item_id} 不存在"}
+            if item["project_id"] != project_id:
+                return {"success": False, "error": "任务卡片不属于当前项目"}
+
+        ttl_min = max(1, min(int(timeout_minutes or 30), 480))
+        self._purge_expired_locks(project_id)
+
+        now_ts = time.time()
+        now_dt = datetime.now()
+        exp_dt = now_dt + timedelta(minutes=ttl_min)
+        now_iso = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+        exp_iso = exp_dt.strftime("%Y-%m-%d %H:%M:%S")
+        exp_ts = now_ts + ttl_min * 60.0
+
+        conflicts = []
+        with self._db_cursor(dictionary=True, commit=True) as cursor:
+            for norm_fp in normalized_paths:
+                cursor.execute(self._sql("""
+                    SELECT fl.*, i.title as item_title
+                    FROM file_locks fl
+                    LEFT JOIN items i ON fl.item_id = i.id
+                    WHERE fl.project_id = %s AND fl.file_path = %s
+                """), (project_id, norm_fp))
+                existing = cursor.fetchone()
+                if existing:
+                    same_owner = (
+                        existing["role_id"] == clean_role
+                        and (
+                            clean_item_id is None
+                            or existing["item_id"] is None
+                            or existing["item_id"] == clean_item_id
+                        )
+                    )
+                    if not same_owner:
+                        conflicts.append({
+                            "file_path": norm_fp,
+                            "locked_by_role": existing["role_id"],
+                            "locked_by_item_id": existing["item_id"],
+                            "locked_by_item_title": existing.get("item_title"),
+                            "locked_at": existing["locked_at"],
+                            "expires_at": existing["expires_at"],
+                        })
+
+            if conflicts:
+                c0 = conflicts[0]
+                card_part = (
+                    f"任务卡片 #{c0['locked_by_item_id']}"
+                    + (f"（{c0['locked_by_item_title']}）" if c0.get("locked_by_item_title") else "")
+                    if c0.get("locked_by_item_id")
+                    else "未关联卡片会话"
+                )
+                msg = (
+                    f"文件锁冲突：文件 `{c0['file_path']}` 当前已被角色 `{c0['locked_by_role']}` "
+                    f"在{card_part}中锁定（锁到期时间：{c0['expires_at']}）。"
+                    "请勿同时修改同一场景或资源文件！"
+                )
+                return {
+                    "success": False,
+                    "conflict": True,
+                    "error": msg,
+                    "message": msg,
+                    "conflicts": conflicts,
+                }
+
+            # Acquire or renew all requested locks atomically
+            for norm_fp in normalized_paths:
+                cursor.execute(self._sql("""
+                    SELECT id FROM file_locks
+                    WHERE project_id = %s AND file_path = %s
+                """), (project_id, norm_fp))
+                row = cursor.fetchone()
+                if row:
+                    cursor.execute(self._sql("""
+                        UPDATE file_locks
+                        SET role_id = %s,
+                            item_id = COALESCE(%s, item_id),
+                            locked_at = %s,
+                            expires_at = %s,
+                            expires_at_ts = %s
+                        WHERE id = %s
+                    """), (clean_role, clean_item_id, now_iso, exp_iso, exp_ts, row["id"]))
+                else:
+                    cursor.execute(self._sql("""
+                        INSERT INTO file_locks
+                            (project_id, file_path, item_id, role_id, locked_at, expires_at, expires_at_ts)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    """), (project_id, norm_fp, clean_item_id, clean_role, now_iso, exp_iso, exp_ts))
+
+        # Auto-link locked files to the card if item_id was supplied
+        if clean_item_id is not None and not _skip_auto_link:
+            for norm_fp in normalized_paths:
+                try:
+                    with self._db_cursor(dictionary=True, commit=True) as cursor:
+                        cursor.execute(self._sql("""
+                            SELECT id FROM item_files
+                            WHERE item_id = %s AND file_path = %s
+                              AND line_start IS NULL AND line_end IS NULL
+                        """), (clean_item_id, norm_fp))
+                        if not cursor.fetchone():
+                            cursor.execute(self._sql("""
+                                INSERT INTO item_files (item_id, file_path, line_start, line_end)
+                                VALUES (%s, %s, NULL, NULL)
+                            """), (clean_item_id, norm_fp))
+                except Exception:
+                    pass
+
+        return {
+            "success": True,
+            "conflict": False,
+            "locked_files": normalized_paths,
+            "role_id": clean_role,
+            "item_id": clean_item_id,
+            "expires_at": exp_iso,
+            "timeout_minutes": ttl_min,
+        }
+
+    def unlock_files(
+        self,
+        project_id: str,
+        file_paths: List[str] = None,
+        role_id: str = None,
+        item_id: int = None,
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        """Release file locks by path, role_id, or item_id (with force=True for Web UI override)."""
+        self._purge_expired_locks(project_id)
+        if isinstance(file_paths, str):
+            file_paths = [p.strip() for p in file_paths.split(",") if p.strip()]
+
+        norm_paths = [
+            self._normalize_lock_path(fp, project_id=project_id)
+            for fp in (file_paths or [])
+            if self._normalize_lock_path(fp, project_id=project_id)
+        ]
+        clean_role = (role_id or "").strip() or None
+        clean_item = int(item_id) if item_id else None
+
+        if not norm_paths and not clean_role and clean_item is None and not force:
+            return {
+                "success": False,
+                "error": "请指定 file_paths、role_id 或 item_id 以释放对应文件锁",
+            }
+
+        clauses = ["project_id = %s"]
+        params: List[Any] = [project_id]
+
+        if norm_paths:
+            ph = ",".join(["%s"] * len(norm_paths))
+            clauses.append(f"file_path IN ({ph})")
+            params.extend(norm_paths)
+
+        if not force:
+            if clean_role:
+                clauses.append("role_id = %s")
+                params.append(clean_role)
+            if clean_item is not None and not norm_paths and not clean_role:
+                clauses.append("item_id = %s")
+                params.append(clean_item)
+        else:
+            if clean_item is not None and not norm_paths:
+                clauses.append("item_id = %s")
+                params.append(clean_item)
+            if clean_role and not norm_paths and clean_item is None:
+                clauses.append("role_id = %s")
+                params.append(clean_role)
+
+        sql = "DELETE FROM file_locks WHERE " + " AND ".join(clauses)  # nosec B608
+        with self._db_cursor(commit=True) as cursor:
+            cursor.execute(self._sql(sql), tuple(params))
+            released_count = cursor.rowcount
+
+        return {
+            "success": True,
+            "unlocked_count": released_count,
+        }
+
+    def list_locked_files(
+        self,
+        project_id: str,
+        item_id: int = None,
+    ) -> List[Dict[str, Any]]:
+        """List all non-expired file locks for a project (optionally filtered by item_id)."""
+        import time
+        self._purge_expired_locks(project_id)
+        now_ts = time.time()
+
+        query = """
+            SELECT fl.id, fl.project_id, fl.file_path, fl.item_id, fl.role_id,
+                   fl.locked_at, fl.expires_at, fl.expires_at_ts,
+                   i.title as item_title, s.name as item_status
+            FROM file_locks fl
+            LEFT JOIN items i ON fl.item_id = i.id
+            LEFT JOIN statuses s ON i.status_id = s.id
+            WHERE fl.project_id = %s
+        """
+        params: List[Any] = [project_id]
+        if item_id:
+            query += " AND fl.item_id = %s"
+            params.append(int(item_id))
+        query += " ORDER BY fl.id DESC"
+
+        with self._db_cursor(dictionary=True) as cursor:
+            cursor.execute(self._sql(query), tuple(params))
+            rows = cursor.fetchall()
+
+        from kanban_mcp.godot_console import GODOT_ROLE_PRESETS
+        out = []
+        for r in rows:
+            rem_min = max(1, int(round((float(r["expires_at_ts"]) - now_ts) / 60.0)))
+            role_zh = GODOT_ROLE_PRESETS.get(r["role_id"], {}).get("title_zh", r["role_id"])
+            out.append({
+                "id": r["id"],
+                "project_id": r["project_id"],
+                "file_path": r["file_path"],
+                "item_id": r["item_id"],
+                "item_title": r.get("item_title"),
+                "item_status": r.get("item_status"),
+                "role_id": r["role_id"],
+                "role_zh": role_zh,
+                "locked_at": r["locked_at"],
+                "expires_at": r["expires_at"],
+                "remaining_minutes": rem_min,
+            })
+        return out
+
+    def _release_item_locks_quiet(self, item_id: int) -> None:
+        """Auto-release locks bound to an item when it reaches done/closed."""
+        try:
+            self._ensure_file_locks_table()
+            with self._db_cursor(commit=True) as cursor:
+                cursor.execute(
+                    self._sql("DELETE FROM file_locks WHERE item_id = %s"),
+                    (item_id,),
+                )
+        except Exception:
+            pass
+
+    def _notify_status_transition(
+        self,
+        item_id: int,
+        item_title: str,
+        previous_status: str,
+        new_status: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Trigger optional desktop window wakeup or push Web UI notification on column transition."""
+        if not new_status or previous_status == new_status:
+            return None
+        try:
+            from kanban_mcp.godot_console import (
+                STATUS_LABELS_ZH,
+                get_role_for_status,
+                load_console_config,
+                push_notification,
+            )
+            from kanban_mcp.window_wakeup import DEFAULT_WAKEUP_PROMPT, wake_desktop_window
+
+            role = get_role_for_status(new_status)
+            if not role:
+                return None
+
+            cfg = load_console_config()
+            auto_on = bool(cfg.get("auto_wakeup_enabled", False))
+            status_zh = STATUS_LABELS_ZH.get(new_status, new_status)
+
+            if auto_on:
+                wake_res = wake_desktop_window(
+                    window_keyword=role.get("window_keyword", ""),
+                    prompt_text=DEFAULT_WAKEUP_PROMPT,
+                )
+                event = {
+                    "kind": "wakeup_result",
+                    "auto_wakeup": True,
+                    "ok": wake_res["ok"],
+                    "fallback": wake_res.get("fallback", not wake_res["ok"]),
+                    "item_id": item_id,
+                    "item_title": item_title,
+                    "new_status": new_status,
+                    "new_status_zh": status_zh,
+                    "role_id": role["id"],
+                    "role_zh": role["title_zh"],
+                    "desktop_app": role.get("desktop_app") or role.get("window_keyword") or "",
+                    "window_keyword": role.get("window_keyword") or "",
+                    "message": wake_res["message"],
+                }
+                push_notification(event)
+                return event
+
+            # When auto-wakeup is off, record quiet transition hint for Web UI manual wakeup button
+            hint = {
+                "kind": "role_ready_hint",
+                "auto_wakeup": False,
+                "ok": True,
+                "fallback": False,
+                "item_id": item_id,
+                "item_title": item_title,
+                "new_status": new_status,
+                "new_status_zh": status_zh,
+                "role_id": role["id"],
+                "role_zh": role["title_zh"],
+                "desktop_app": role.get("desktop_app") or role.get("window_keyword") or "",
+                "window_keyword": role.get("window_keyword") or "",
+                "message": f"卡片 #{item_id} 已流转至「{status_zh}」（绑定角色：{role['title_zh']}）",
+            }
+            push_notification(hint)
+            return hint
+        except Exception as exc:
+            logger.debug("Status transition wakeup hook skipped: %s", exc)
+            return None
 
     def get_item_files(self, item_id: int) -> List[Dict]:
         """Get all files linked to an item.
@@ -3275,6 +3747,243 @@ class KanbanMCPServer:
                 repo_path=repo_path
             )
             return self._serialize_result(result)
+
+        # --- Godot Scene/Resource Anti-Conflict File Lock Tools ---
+
+        @self.tool("lock_files")
+        def lock_files(
+            file_paths: str,
+            role_id: str,
+            item_id: int = 0,
+            timeout_minutes: int = 30,
+        ) -> Dict[str, Any]:
+            """Acquire exclusive advisory locks on Godot .tscn / .tres / .uid or script files
+            before modifying them. Returns explicit conflict info if locked by another role/card.
+
+            Args:
+                file_paths: Comma-separated file paths (e.g. 'scenes/main.tscn,resources/theme.tres')
+                role_id: Role identifier holding the lock (e.g. 'godot-game-dev')
+                item_id: Optional Kanban card ID associated with the lock
+                timeout_minutes: Auto-release timeout in minutes (default: 30)
+            """
+            project_id = self._get_project_id()
+            paths = [p.strip() for p in file_paths.split(",") if p.strip()]
+            res = self.db.lock_files(
+                project_id=project_id,
+                file_paths=paths,
+                role_id=role_id,
+                item_id=item_id if item_id else None,
+                timeout_minutes=timeout_minutes,
+            )
+            return self._serialize_result(res)
+
+        @self.tool("unlock_files")
+        def unlock_files(
+            file_paths: str = "",
+            role_id: str = "",
+            item_id: int = 0,
+        ) -> Dict[str, Any]:
+            """Release advisory file locks held by a role and/or card.
+
+            Args:
+                file_paths: Comma-separated file paths to unlock (leave empty to unlock all by role/item)
+                role_id: Role identifier that acquired the locks
+                item_id: Optional Kanban card ID to unlock
+            """
+            project_id = self._get_project_id()
+            paths = [p.strip() for p in file_paths.split(",") if p.strip()] if file_paths else None
+            res = self.db.unlock_files(
+                project_id=project_id,
+                file_paths=paths,
+                role_id=role_id if role_id else None,
+                item_id=item_id if item_id else None,
+                force=False,
+            )
+            return self._serialize_result(res)
+
+        @self.tool("list_locked_files")
+        def list_locked_files(item_id: int = 0) -> Dict[str, Any]:
+            """List all active (non-expired) file locks in the current project.
+
+            Args:
+                item_id: Optional Kanban card ID filter (0 = all locks in project)
+            """
+            project_id = self._get_project_id()
+            locks = self.db.list_locked_files(
+                project_id=project_id,
+                item_id=item_id if item_id else None,
+            )
+            return {
+                "success": True,
+                "count": len(locks),
+                "locks": self._serialize_result(locks),
+            }
+
+        # --- Supervisor (总控 AI) Headless Auto-Dispatch Tools ---
+
+        def _try_web_supervisor(path: str, payload: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+            """Bridge to running kanban-web (port 5001) when available so Web UI live logs stay in sync."""
+            if os.environ.get("PYTEST_CURRENT_TEST"):
+                return None
+            import urllib.request
+            port = os.environ.get("KANBAN_WEB_PORT", "5001")
+            url = f"http://127.0.0.1:{port}{path}"
+            try:
+                if payload is None:
+                    req = urllib.request.Request(url, method="GET")
+                else:
+                    req = urllib.request.Request(
+                        url,
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                with urllib.request.urlopen(req, timeout=2.0) as resp:
+                    if resp.status == 200:
+                        return json.loads(resp.read().decode("utf-8"))
+            except Exception:
+                return None
+            return None
+
+        @self.tool("get_godot_console_roles")
+        def get_godot_console_roles() -> Dict[str, Any]:
+            """Read Godot 4 Role Console configuration, role-to-column bindings, and available headless AI engines."""
+            from kanban_mcp.godot_console import detect_godot_project, load_console_config, scan_godot_roles
+            from kanban_mcp.supervisor import detect_headless_runners, resolve_runner_for_app
+
+            cfg = load_console_config()
+            roles = scan_godot_roles()
+            runners = detect_headless_runners()
+            role_summary = [
+                {
+                    "id": r["id"],
+                    "title_zh": r["title_zh"],
+                    "bound_status": r["bound_status"],
+                    "bound_status_zh": r["bound_status_zh"],
+                    "desktop_app": r["desktop_app"],
+                    "model_note": r["model_note"],
+                    "exclusive_godot_mcp": r["exclusive_godot_mcp"],
+                    "resolved_runner": resolve_runner_for_app(r["desktop_app"], runners=runners),
+                }
+                for r in roles
+            ]
+            return {
+                "success": True,
+                "config": cfg,
+                "project_info": detect_godot_project(cfg.get("godot_project_dir", "")),
+                "headless_runners": runners,
+                "roles": role_summary,
+            }
+
+        @self.tool("dispatch_requirement_pipeline")
+        def dispatch_requirement_pipeline(
+            requirement: str,
+            title: str = "",
+            start_stage: str = "todo",
+            initial_decision: str = "",
+            supervisor_app: str = "",
+            wait: bool = False,
+        ) -> Dict[str, Any]:
+            """Tool-agnostic Supervisor one-call dispatch: create Kanban card(s) from a user requirement and run silently across configured AI tools (todo -> in_progress -> review -> done).
+
+            Args:
+                requirement: Full user feature/bug requirement in Chinese
+                title: Optional concise Kanban card title
+                start_stage: Starting status column ('todo' by default, or 'in_progress' if Supervisor already completed architecture design)
+                initial_decision: Optional architectural design decision pre-authored by Supervisor
+                supervisor_app: Optional AI tool name/command (e.g. 'Codex', 'DeepSeek Harness', 'Claude', or custom CLI) to decompose requirement into cards first
+                wait: False (default) starts in background and returns run_id immediately; True blocks until pipeline completes
+            """
+            from kanban_mcp.supervisor import SUPERVISOR
+
+            proj_dir = self.current_project_path or ""
+            if not wait:
+                bridged = _try_web_supervisor(
+                    "/api/supervisor/dispatch",
+                    {
+                        "requirement": requirement,
+                        "title": title,
+                        "project_dir": proj_dir,
+                        "start_stage": start_stage,
+                        "initial_decision": initial_decision,
+                        "supervisor_app": supervisor_app,
+                        "wait": False,
+                    },
+                )
+                if bridged and bridged.get("success"):
+                    return bridged
+
+            res = SUPERVISOR.dispatch_requirement(
+                db=self.db,
+                requirement=requirement,
+                title=title,
+                project_dir=proj_dir,
+                start_stage=start_stage,
+                initial_decision=initial_decision,
+                supervisor_app=supervisor_app,
+                wait=wait,
+            )
+            return self._serialize_result(res)
+
+        @self.tool("dispatch_card_pipeline")
+        def dispatch_card_pipeline(
+            item_id: int,
+            auto_pipeline: bool = True,
+            wait: bool = False,
+        ) -> Dict[str, Any]:
+            """Supervisor dispatch for an existing Kanban card: silently invoke the AI tools configured on the board across stages.
+
+            Args:
+                item_id: Kanban card ID to execute
+                auto_pipeline: True (default) runs all remaining stages until 'done'; False runs only current column's role
+                wait: False (default) runs asynchronously and returns run_id; True waits for completion
+            """
+            from kanban_mcp.supervisor import SUPERVISOR
+
+            if not wait:
+                bridged = _try_web_supervisor(
+                    "/api/supervisor/dispatch",
+                    {
+                        "item_id": item_id,
+                        "auto_pipeline": auto_pipeline,
+                        "wait": False,
+                    },
+                )
+                if bridged and bridged.get("success"):
+                    return bridged
+
+            res = SUPERVISOR.start_card_pipeline(
+                db=self.db,
+                item_id=item_id,
+                auto_pipeline=auto_pipeline,
+                wait=wait,
+            )
+            return self._serialize_result(res)
+
+        @self.tool("get_supervisor_runs")
+        def get_supervisor_runs(run_id: int = 0, item_id: int = 0) -> Dict[str, Any]:
+            """Query live progress, active stage/tool, streaming logs, and final summary of Supervisor background runs.
+
+            Args:
+                run_id: Optional specific run ID to inspect (0 = list recent runs)
+                item_id: Optional Kanban card ID filter
+            """
+            from kanban_mcp.supervisor import SUPERVISOR
+
+            q = f"?run_id={run_id}&item_id={item_id}"
+            bridged = _try_web_supervisor(f"/api/supervisor/runs{q}", None)
+            if bridged and bridged.get("success"):
+                return bridged
+
+            if run_id:
+                run = SUPERVISOR.get_run(run_id)
+                if not run:
+                    return {"success": False, "error": f"未找到运行记录 #{run_id}"}
+                return {"success": True, "run": run}
+            return {
+                "success": True,
+                "runs": SUPERVISOR.list_runs(limit=15, item_id=item_id if item_id else None),
+            }
 
     async def handle_request(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """Handle MCP JSON-RPC request."""

@@ -1744,3 +1744,401 @@
             color: var(--text-medium-emphasis);
         }
 
+
+
+/* ==========================================================================
+   Godot 4 Multi-Agent Desktop Console Incremental Styles
+   ========================================================================== */
+
+body {
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Roboto", sans-serif;
+}
+
+.app-bar {
+    height: auto;
+    min-height: 62px;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+
+.app-bar-controls {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.console-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: #2b3344;
+    color: #eef2f8;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 6px;
+    padding: 7px 12px;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    font-family: inherit;
+    transition: all 0.15s ease;
+}
+
+.console-btn:hover {
+    background: #364156;
+    border-color: #478cbf;
+}
+
+.console-btn.primary {
+    background: #478cbf;
+    border-color: #5ba0d4;
+    color: #fff;
+}
+.console-btn.primary:hover {
+    background: #569cd0;
+}
+
+.console-btn.success {
+    background: #16a34a;
+    border-color: #22c55e;
+    color: #fff;
+}
+.console-btn.success:hover {
+    background: #22c55e;
+}
+
+.console-btn.warn {
+    background: rgba(245, 158, 11, 0.16);
+    border-color: rgba(245, 158, 11, 0.48);
+    color: #fcd34d;
+}
+.console-btn.warn:hover {
+    background: rgba(245, 158, 11, 0.28);
+}
+
+.console-btn.sm {
+    padding: 4px 9px;
+    font-size: 12px;
+}
+
+.wakeup-toggle-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    background: #252b38;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    padding: 5px 11px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    color: var(--text-medium-emphasis);
+    cursor: pointer;
+    user-select: none;
+}
+
+.wakeup-toggle-pill input {
+    accent-color: #478cbf;
+    cursor: pointer;
+}
+
+/* Top Fallback / Wakeup Notification Banner */
+.wakeup-banner {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 22px;
+    background: linear-gradient(90deg, rgba(245, 158, 11, 0.22), rgba(71, 140, 191, 0.18));
+    border-bottom: 1px solid rgba(245, 158, 11, 0.5);
+    color: #fef3c7;
+    font-size: 13.5px;
+    z-index: 25;
+}
+.wakeup-banner.show {
+    display: flex;
+}
+
+/* Collapsible Godot Role Console Panel */
+.godot-console-drawer {
+    display: none;
+    background: #181d27;
+    border-bottom: 1px solid rgba(71, 140, 191, 0.35);
+    padding: 16px 24px;
+    max-height: 56vh;
+    overflow-y: auto;
+    z-index: 15;
+}
+.godot-console-drawer.open {
+    display: block;
+}
+
+.godot-project-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    background: #12161f;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+    padding: 12px 14px;
+    margin-bottom: 14px;
+}
+
+.godot-project-bar input[type="text"] {
+    flex: 1;
+    min-width: 260px;
+    background: #1d2330;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: #fff;
+    padding: 8px 12px;
+    border-radius: 6px;
+    font-size: 13px;
+}
+
+.godot-roles-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+    gap: 12px;
+}
+
+.godot-role-card {
+    background: #1f2633;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 9px;
+    padding: 13px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+}
+.godot-role-card.bound-active {
+    border-color: rgba(71, 140, 191, 0.55);
+}
+.godot-role-card.exclusive-mcp {
+    box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.45);
+    border-color: rgba(34, 197, 94, 0.65);
+}
+
+.godot-role-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.godot-role-head h4 {
+    font-size: 14.5px;
+    font-weight: 600;
+    color: #f1f5f9;
+}
+
+.godot-role-desc {
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.64);
+    line-height: 1.45;
+}
+
+.godot-role-fields {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 7px;
+}
+
+.godot-role-fields .full-row {
+    grid-column: 1 / -1;
+}
+
+.godot-mini-field label {
+    display: block;
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.55);
+    margin-bottom: 3px;
+}
+
+.godot-mini-field input,
+.godot-mini-field select {
+    width: 100%;
+    background: #131822;
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    color: #f8fafc;
+    border-radius: 5px;
+    padding: 6px 8px;
+    font-size: 12.5px;
+    font-family: inherit;
+}
+
+.godot-role-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding-top: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    flex-wrap: wrap;
+}
+
+/* Column Bound Role Tag */
+.column-role-bar {
+    padding: 6px 14px;
+    background: rgba(71, 140, 191, 0.11);
+    border-bottom: 1px solid rgba(71, 140, 191, 0.22);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12px;
+    color: #93c5fd;
+}
+
+/* Card File Lock Badge */
+.file-lock-banner {
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    border-radius: 6px;
+    padding: 6px 8px;
+    margin-bottom: 8px;
+    font-size: 11.5px;
+    color: #fde68a;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.file-lock-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+
+.unlock-inline-btn {
+    background: rgba(239, 68, 68, 0.22);
+    border: 1px solid rgba(239, 68, 68, 0.5);
+    color: #fca5a5;
+    border-radius: 4px;
+    padding: 1px 6px;
+    font-size: 11px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.unlock-inline-btn:hover {
+    background: rgba(239, 68, 68, 0.38);
+    color: #fff;
+}
+
+.code-snippet-box {
+    background: #0d1117;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 6px;
+    padding: 12px;
+    font-family: Consolas, Monaco, monospace;
+    font-size: 12px;
+    color: #cbd5e1;
+    overflow-x: auto;
+    white-space: pre;
+    max-height: 240px;
+}
+
+.dir-browse-item {
+    padding: 8px 12px;
+    border-radius: 6px;
+    background: #1b202b;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    margin-bottom: 6px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13px;
+}
+.dir-browse-item:hover {
+    border-color: #478cbf;
+}
+
+/* ================= Supervisor (总控 AI) Auto-Dispatch Bar ================= */
+.supervisor-bar {
+    background: linear-gradient(135deg, rgba(15, 23, 42, 0.96), rgba(30, 41, 59, 0.94));
+    border-bottom: 1px solid rgba(96, 165, 250, 0.28);
+    padding: 10px 18px;
+}
+
+.supervisor-input-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.supervisor-badge {
+    background: linear-gradient(135deg, #2563eb, #7c3aed);
+    color: #fff;
+    font-size: 12.5px;
+    font-weight: 600;
+    padding: 6px 12px;
+    border-radius: 999px;
+    white-space: nowrap;
+    box-shadow: 0 2px 8px rgba(37, 99, 235, 0.35);
+}
+
+.supervisor-engine-select,
+.supervisor-custom-input {
+    background: rgba(15, 23, 42, 0.9);
+    border: 1px solid rgba(96, 165, 250, 0.4);
+    border-radius: 8px;
+    color: #e2e8f0;
+    padding: 7px 10px;
+    font-size: 12.5px;
+    outline: none;
+}
+
+.supervisor-custom-input {
+    min-width: 210px;
+}
+
+#supervisor-req-input {
+    flex: 1;
+    min-width: 260px;
+    background: rgba(15, 23, 42, 0.85);
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    border-radius: 8px;
+    color: #f8fafc;
+    padding: 8px 13px;
+    font-size: 13.5px;
+    outline: none;
+    transition: border-color 0.2s;
+}
+
+#supervisor-req-input:focus {
+    border-color: #60a5fa;
+}
+
+.supervisor-live-strip {
+    margin-top: 8px;
+    padding: 7px 12px;
+    background: rgba(37, 99, 235, 0.16);
+    border: 1px solid rgba(96, 165, 250, 0.35);
+    border-radius: 8px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 12.5px;
+    color: #bfdbfe;
+}
+
+.supervisor-logs-drawer {
+    margin-top: 8px;
+    background: #090d16;
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    border-radius: 8px;
+    padding: 10px 12px;
+}
+
+.supervisor-logs-pre {
+    margin: 0;
+    max-height: 210px;
+    overflow-y: auto;
+    font-family: Consolas, 'JetBrains Mono', monospace;
+    font-size: 12px;
+    line-height: 1.5;
+    color: #cbd5e1;
+    white-space: pre-wrap;
+    word-break: break-word;
+}

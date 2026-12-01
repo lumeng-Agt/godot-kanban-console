@@ -69,9 +69,10 @@ class TestSQLitePathResolution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             deep_path = os.path.join(
                 tmp, 'a', 'b', 'c', 'kanban.db')
-            backend = SQLiteBackend(db_path=deep_path)  # noqa: F841
+            backend = SQLiteBackend(db_path=deep_path)
             self.assertTrue(
                 os.path.isdir(os.path.join(tmp, 'a', 'b', 'c')))
+            backend.close()
 
     def test_path_with_spaces(self):
         """Should handle paths containing spaces."""
@@ -83,6 +84,7 @@ class TestSQLitePathResolution(unittest.TestCase):
                 cursor.execute(
                     "CREATE TABLE test (id INTEGER PRIMARY KEY)")
             self.assertTrue(os.path.exists(path))
+            backend.close()
 
     def test_path_with_unicode(self):
         """Should handle unicode directory names."""
@@ -94,6 +96,7 @@ class TestSQLitePathResolution(unittest.TestCase):
                 cursor.execute(
                     "CREATE TABLE test (id INTEGER PRIMARY KEY)")
             self.assertTrue(os.path.exists(path))
+            backend.close()
 
     def test_nonexistent_deep_path(self):
         """Should create nested parent dirs."""
@@ -101,9 +104,10 @@ class TestSQLitePathResolution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(
                 tmp, 'x', 'y', 'z', 'w', 'kanban.db')
-            backend = SQLiteBackend(db_path=path)  # noqa: F841
+            backend = SQLiteBackend(db_path=path)
             self.assertTrue(os.path.isdir(
                 os.path.join(tmp, 'x', 'y', 'z', 'w')))
+            backend.close()
 
 
 class TestSQLitePragmas(unittest.TestCase):
@@ -119,6 +123,7 @@ class TestSQLitePragmas(unittest.TestCase):
                 cursor.execute('PRAGMA journal_mode')
                 mode = cursor.fetchone()[0]
             self.assertEqual(mode, 'wal')
+            backend.close()
 
     def test_memory_skips_wal(self):
         """:memory: doesn't use WAL (it uses 'memory' journal mode)."""

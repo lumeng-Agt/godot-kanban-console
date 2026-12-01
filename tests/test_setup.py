@@ -641,7 +641,7 @@ class TestMainMigrateOnly(unittest.TestCase):
             "mysql_root_user": "root",
             "mysql_root_password": None,
         }
-        with patch(
+        with patch.dict(os.environ, {"KANBAN_BACKEND": "mysql"}), patch(
             "sys.argv",
             ["kanban-setup", "--migrate-only", "--auto"],
         ):
@@ -1621,6 +1621,7 @@ class TestKanbanDBPort(unittest.TestCase):
 
     @patch('kanban_mcp.db.mysql_backend.MySQLConnectionPool')
     @patch.dict(os.environ, {
+        'KANBAN_BACKEND': 'mysql',
         'KANBAN_DB_USER': 'test',
         'KANBAN_DB_PASSWORD': 'test',
         'KANBAN_DB_NAME': 'test',
@@ -1637,6 +1638,7 @@ class TestKanbanDBPort(unittest.TestCase):
 
     @patch('kanban_mcp.db.mysql_backend.MySQLConnectionPool')
     @patch.dict(os.environ, {
+        'KANBAN_BACKEND': 'mysql',
         'KANBAN_DB_USER': 'test',
         'KANBAN_DB_PASSWORD': 'test',
         'KANBAN_DB_NAME': 'test',
@@ -1650,6 +1652,7 @@ class TestKanbanDBPort(unittest.TestCase):
 
     @patch('kanban_mcp.db.mysql_backend.MySQLConnectionPool')
     @patch.dict(os.environ, {
+        'KANBAN_BACKEND': 'mysql',
         'KANBAN_DB_USER': 'test',
         'KANBAN_DB_PASSWORD': 'test',
         'KANBAN_DB_NAME': 'test',
@@ -1661,6 +1664,7 @@ class TestKanbanDBPort(unittest.TestCase):
 
     @patch('kanban_mcp.db.mysql_backend.MySQLConnectionPool')
     @patch.dict(os.environ, {
+        'KANBAN_BACKEND': 'mysql',
         'KANBAN_DB_USER': 'test',
         'KANBAN_DB_PASSWORD': 'test',
         'KANBAN_DB_NAME': 'test',
@@ -1747,6 +1751,7 @@ class TestWebPortEnvVar(unittest.TestCase):
             self.assertEqual(port, 9090)
 
 
+@unittest.skipIf(os.name == "nt", "gunicorn is Unix-only")
 class TestGunicornConfig(unittest.TestCase):
     """Test gunicorn configuration for hardened worker settings."""
 
@@ -1789,6 +1794,7 @@ class TestGunicornConfig(unittest.TestCase):
         self.assertEqual(options.get("bind"), "0.0.0.0:8080")
 
 
+@unittest.skipIf(os.name == "nt", "gunicorn is Unix-only")
 class TestGunicornConfigApplied(unittest.TestCase):
     """Test that gunicorn config is actually applied to cfg object."""
 
@@ -1858,6 +1864,7 @@ class TestEntrypointGunicornConfig(unittest.TestCase):
     def test_entrypoint_uses_preload(self):
         self.assertIn("--preload", self.gunicorn_line)
 
+    @unittest.skipIf(os.name == "nt", "gunicorn is Unix-only")
     def test_entrypoint_config_matches_programmatic(self):
         """Verify entrypoint.sh and _run_with_gunicorn agree on settings."""
         # Get programmatic options

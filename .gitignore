@@ -7,6 +7,12 @@ venv/
 .venv/
 models/
 .env
+*.db
+*.sqlite
+*.sqlite3
+*.bak*
+.DS_Store
+Thumbs.db
 kanban_mcp.egg-info/
 build/
 dist/
